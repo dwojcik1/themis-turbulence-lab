@@ -145,7 +145,7 @@ def _spec_code(sp: dict) -> str:
 
 def _share_params() -> dict:
     req = st.session_state.get('request')
-    if not st.session_state.get('data_loaded') or not req:
+    if not st.session_state.get('data_loaded') or not req or req.get('file'):
         return {}
     return {'probe': req['probe'], 't0': req['trange'][0].replace(' ', 'T'),
             't1': req['trange'][1].replace(' ', 'T'), 'c': req['coord'],
@@ -214,6 +214,8 @@ def _share_link() -> str:
 
 
 def _request_summary(req: dict) -> tuple:
+    if req.get('file'):
+        return req['file'], '', ''
     products = " + ".join(spec_label(s) for s in req['specs'])
     t0, t1 = req['trange']
     when = f"{t0[:16]} – {t1[11:16] if t0[:10] == t1[:10] else t1[:16]}"
@@ -271,18 +273,126 @@ def _shift_request(direction: int):
 
 
 def _set_form(req: dict):
-    """Put a request back into the data form."""
+    """Put a request back into the data form: its last product in the form, the others in the load list."""
     from datetime import datetime
     a, b = (datetime.strptime(t, _FMT) for t in req['trange'])
     st.session_state["start_date"], st.session_state["start_time"] = a.date(), a.time()
     st.session_state["end_date"], st.session_state["end_time"] = b.date(), b.time()
     st.session_state["probe"] = req['probe']
     st.session_state["coord"] = req['coord']
-    st.session_state["instruments"] = [sp['inst'] for sp in req['specs']]
-    for sp in req['specs']:
+    specs = [dict(sp, species=sp.get('species') or ('i' if INSTRUMENTS[sp['inst']].species else ''))
+             for sp in req['specs']]
+    for sp in specs:
         st.session_state[f"rate_{sp['inst']}"] = sp['rate']
         if INSTRUMENTS[sp['inst']].species:
-            st.session_state["esa_species"] = sp.get('species') or 'i'
+            st.session_state["esa_species"] = sp['species']
+    if specs:
+        st.session_state["inst_key"] = specs[-1]['inst']
+        st.session_state["extra_products"] = specs[:-1]
+
+
+# ============================================================================
+# Mission info
+# ============================================================================
+
+@st.dialog("THEMIS and ARTEMIS", width="large")
+def view_mission_modal():
+    """THEMIS mission details. Styles live in styles.py, diagrams in mission_svg.py."""
+    from mission_svg import orbit_svg, artemis_svg
+
+    st.markdown("""
+    <p class="mission-lede">
+        NASA's THEMIS mission (Time History of Events and Macroscale Interactions during Substorms) was built to
+        find <strong>where and when substorms start</strong> in the magnetotail. Five identical probes, launched
+        on 17 February 2007, lined up along the tail so that the order in which they saw a disturbance tells where
+        it began. Since 2011 two of them orbit the Moon as ARTEMIS.
+    </p>
+    """, unsafe_allow_html=True)
+
+    figures = [
+        ("5", "", "Identical probes, launched 2007"),
+        ("60", "R<sub>E</sub>", "ARTEMIS at the Moon, since 2011"),
+        ("3", "s", "Spin period; ESA moments every spin"),
+        ("8192", "/s", "Wave burst, SCM and EFI"),
+    ]
+    for col, (value, unit, label) in zip(st.columns(4), figures):
+        unit_html = f'<span class="unit">{unit}</span>' if unit else ""
+        col.markdown(
+            f'<div class="mission-figure"><div class="value">{value}{unit_html}</div>'
+            f'<div class="label">{label}</div></div>',
+            unsafe_allow_html=True,
+        )
+
+    st.markdown(f"""
+    <div class="mission-diagrams">
+        <figure class="mission-section">
+            <h4>Orbits, 2007 to 2010</h4>
+            {orbit_svg()}
+            <figcaption>Apogees of about 30, 19 and 12 R<sub>E</sub> with periods of 4, 2 and 1 days, so the five
+            probes line up along the tail every four days. Inner probes A, D and E still fly near-Earth orbits.
+            Not to scale across the boundaries.</figcaption>
+        </figure>
+        <figure class="mission-section">
+            <h4>ARTEMIS</h4>
+            {artemis_svg()}
+            <figcaption>Probes B and C were moved to lunar orbit in 2010 and 2011. Over each month they cross the
+            solar wind, the magnetosheath and the distant tail, and two-point data resolve the lunar wake.
+            Distances not to scale.</figcaption>
+        </figure>
+    </div>
+    """, unsafe_allow_html=True)
+
+    st.markdown("""
+    <div class="mission-section">
+        <h4>Instruments in This App</h4>
+        <table class="mission-table">
+            <thead><tr><th>Instrument</th><th>Measures</th><th>Survey</th><th>Fast survey, burst</th></tr></thead>
+            <tbody>
+                <tr><td>FGM</td><td>DC magnetic field</td><td>3 s spin fit, 4 /s</td><td>128 /s</td></tr>
+                <tr><td>SCM</td><td>AC magnetic field, waves</td><td></td><td>8 /s, 128 /s, 8192 /s</td></tr>
+                <tr><td>EFI</td><td>Electric field</td><td>3 s spin fit</td><td>8 /s, 128 /s, 8192 /s</td></tr>
+                <tr><td>ESA</td><td>Ion and electron moments and energy spectra, eV to about 30 keV</td><td>3 s reduced</td><td>full and burst distributions</td></tr>
+                <tr><td>STATE</td><td>Position</td><td>1 min</td><td></td></tr>
+            </tbody>
+        </table>
+    </div>
+    """, unsafe_allow_html=True)
+
+    st.markdown("""
+    <div class="mission-section">
+        <h4>Science Objectives</h4>
+        <ul class="grid-2">
+            <li><strong>Substorm onset</strong> Whether a substorm starts with reconnection in the mid tail or with current disruption near Earth</li>
+            <li><strong>Particle acceleration</strong> How storms and substorms energise radiation belt and ring current particles</li>
+            <li><strong>Dayside coupling</strong> How the solar wind, the foreshock and the magnetosheath drive the magnetopause</li>
+            <li><strong>Moon and solar wind</strong> With ARTEMIS: the lunar wake, the distant tail and solar wind turbulence</li>
+        </ul>
+    </div>
+    """, unsafe_allow_html=True)
+
+    # Each entry is a peer-reviewed THEMIS or ARTEMIS result; links resolve via DOI.
+    st.markdown("""
+    <div class="mission-section" style="margin-top:16px">
+        <h4>Selected THEMIS Results</h4>
+        <ul class="grid-2">
+            <li><strong>Tail reconnection triggers substorms</strong> The probe sequence shows reconnection in the mid tail before auroral intensification.
+                <a href="https://doi.org/10.1126/science.1160495" target="_blank">Angelopoulos et al. 2008, Science</a></li>
+            <li><strong>Dipolarization fronts</strong> A sharp earthward-moving front of enhanced B<sub>z</sub> seen in turn by the aligned probes.
+                <a href="https://doi.org/10.1029/2009GL038980" target="_blank">Runov et al. 2009, GRL</a></li>
+            <li><strong>Driver of pulsating aurora</strong> Chorus waves at the equator match pulsating auroral patches seen from the ground.
+                <a href="https://doi.org/10.1126/science.1193186" target="_blank">Nishimura et al. 2010, Science</a></li>
+            <li><strong>Magnetosheath jets</strong> A statistical study of anti-sunward high-speed jets in the subsolar magnetosheath.
+                <a href="https://doi.org/10.5194/angeo-31-1877-2013" target="_blank">Plaschke et al. 2013, Ann. Geophys.</a></li>
+            <li><strong>Plasma sheet turbulence</strong> Dipolarization and turbulence during a substorm in THEMIS data and global MHD simulations.
+                <a href="https://doi.org/10.1002/2013JA019322" target="_blank">El-Alaoui et al. 2013, JGR</a></li>
+            <li><strong>Lunar wake</strong> First ARTEMIS results: counter-streaming plasma populations refilling the wake behind the Moon.
+                <a href="https://doi.org/10.1007/s11214-010-9738-8" target="_blank">Halekas et al. 2011, Space Sci. Rev.</a></li>
+        </ul>
+    </div>
+    """, unsafe_allow_html=True)
+
+    if st.button("Close", width="stretch"):
+        st.rerun()
 
 
 # ============================================================================
@@ -296,6 +406,28 @@ APP_LEDE = (
     "kurtosis, the energy cascade rate and PVI. Data are read with PySPEDAS from the THEMIS data server "
     "at UC Berkeley."
 )
+
+INSTRUMENT_DESC = {
+    'fgm': "DC magnetic field vector. Spin fit every 3 s and low rate 4 samples/s through each orbit, "
+           "high rate 128 samples/s in burst intervals.",
+    'scm': "AC magnetic field waveforms in nT. Fast survey 8 samples/s in each orbit's science zone, particle "
+           "burst 128 and wave burst 8192 samples/s in short triggered intervals.",
+    'efi': "Electric field vector, with the spin-axis component from E·B = 0. Spin fit every 3 s, fast survey "
+           "8 samples/s, burst 128 and 8192 samples/s.",
+    'esa': "Ion and electron moments (density, velocity, temperature) and omnidirectional energy spectra, "
+           "one per 3 s spin.",
+    'state': "Probe position from the definitive orbit, one per minute.",
+}
+
+RATE_HELP = {
+    'fgm': "Spin fit: 3 s, the whole orbit. Low rate: 4 samples/s, most of each orbit. High rate: 128 samples/s, "
+           "burst intervals only.",
+    'scm': "Fast survey: 8 samples/s. Particle burst: 128 samples/s. Wave burst: 8192 samples/s, a few seconds "
+           "at a time.",
+    'efi': "Spin fit: 3 s. Fast survey: 8 samples/s. Particle burst: 128 samples/s. Wave burst: 8192 samples/s.",
+    'esa': "Reduced: moments from reduced distributions, every spin, the whole orbit. Full: full distributions, "
+           "every spin in fast survey, less often otherwise. Burst: every spin in burst intervals only.",
+}
 
 # Starting points with data on every instrument (checked)
 EXAMPLE_EVENTS = [
@@ -321,8 +453,386 @@ def _sync_end_date():
     st.session_state["end_date"] = st.session_state["start_date"]
 
 
+def _step(number: int, title: str):
+    st.markdown(f"<div class='form-step'><span class='form-step-n'>{number}</span>{title}</div>",
+                unsafe_allow_html=True)
+
+
+def _time_range_inputs(prefix: str = ""):
+    """Start/end date and time inputs; returns (start, end) datetimes."""
+    from datetime import date, datetime
+    today = date.today()
+    t1, t2, t3, t4 = st.columns(4)
+    t1.date_input("Start Date", key=f"{prefix}start_date", min_value=MISSION_START, max_value=today,
+                  format="YYYY-MM-DD", on_change=_sync_end_date if not prefix else None)
+    t2.time_input("Start Time (UTC)", key=f"{prefix}start_time", step=60)
+    t3.date_input("End Date", key=f"{prefix}end_date", min_value=MISSION_START, max_value=today, format="YYYY-MM-DD")
+    t4.time_input("End Time (UTC)", key=f"{prefix}end_time", step=60)
+    return (datetime.combine(st.session_state[f"{prefix}start_date"], st.session_state[f"{prefix}start_time"]),
+            datetime.combine(st.session_state[f"{prefix}end_date"], st.session_state[f"{prefix}end_time"]))
+
+
+def _add_spec(spec: dict):
+    extras = st.session_state.setdefault("extra_products", [])
+    if spec not in extras:
+        extras.append(spec)
+
+
+def _remove_spec(i: int):
+    extras = st.session_state.get("extra_products", [])
+    if 0 <= i < len(extras):
+        extras.pop(i)
+
+
+@st.cache_data(show_spinner=False, ttl=6 * 3600, max_entries=64)
+def _coverage(inst: str, probe: str, day: str) -> dict:
+    from themis_data import day_coverage
+    return day_coverage(inst, probe, day)
+
+
+def _pick_burst_interval():
+    """Table row picked: put that interval into the time range and switch to its data rate."""
+    from datetime import timedelta
+    sel = st.session_state.get("burst_table")
+    rows = sel.selection.rows if sel else []
+    table = st.session_state.get("_burst_rows")
+    if not rows or table is None:
+        return
+    t0, t1, rate = table[rows[0]]
+    t0 = t0.to_pydatetime().replace(second=0, microsecond=0)
+    t1 = t1.to_pydatetime()
+    if t1.second or t1.microsecond:
+        t1 = t1.replace(second=0, microsecond=0) + timedelta(minutes=1)
+    st.session_state["start_date"], st.session_state["start_time"] = t0.date(), t0.time()
+    st.session_state["end_date"], st.session_state["end_time"] = t1.date(), t1.time()
+    st.session_state[f"rate_{st.session_state.get('inst_key')}"] = rate
+
+
+_LANE_COLORS = {'burst': '#2ca02c', 'fast': '#1f77b4', 'survey': '#7f7f7f'}
+
+
+def _rate_kind(inst: str, rate: str) -> str:
+    from themis_data import BURST_RATES
+    if rate in BURST_RATES.get(inst, ()):
+        return 'burst'
+    return 'survey' if rate in ('fgs', 'efs', 'r') else 'fast'
+
+
+def _render_availability(start, end, probe: str, inst_key: str, rate: str):
+    """When each data rate of the instrument has data on the start date, read from that day's
+    file, with every fast-survey and burst stretch listed so one can be picked."""
+    import pandas as pd
+    import plotly.graph_objects as go
+    from plots import PLOTLY_CONFIG
+    from themis_data import cached_days
+    inst = INSTRUMENTS[inst_key]
+    if inst_key == 'state':
+        return
+    day = start.strftime("%Y-%m-%d")
+    day0 = pd.Timestamp(day)
+    day1 = day0 + pd.Timedelta(days=1)
+    with st.expander(f"{inst.short} Data Availability on {day}", expanded=True):
+        n_days, n_cached = cached_days(inst_key, probe, day0, day0)
+        want = st.session_state.setdefault("_coverage_wanted", set())
+        if not n_cached and (inst_key, probe, day) not in want:
+            st.caption(f"See when TH{probe.upper()} {inst.short} has data on {day}, at every data rate, and pick an "
+                       f"interval from the list. This reads the day's {inst.short} file (10 to 60 MB), which the "
+                       "load then reuses.")
+            if st.button(f"Show Availability on {day}", key=f"cov_{inst_key}_{probe}_{day}"):
+                want.add((inst_key, probe, day))
+                st.rerun()
+            return
+        with st.spinner(f"Reading the {inst.short} file of {day}"):
+            try:
+                cov = _coverage(inst_key, probe, day)
+            except Exception as e:
+                st.caption(f"Could not read the {day} file: {e}")
+                return
+        if not cov:
+            st.caption(f"No {inst.short} data for TH{probe.upper()} on this day. Try another day or probe.")
+            return
+        fig = go.Figure()
+        lanes = []
+        for r in inst.rates:
+            if r not in cov:
+                continue
+            name = f"{inst.short} {rate_label(inst_key, r).split(',')[0].lower()}"
+            lanes.append(name)
+            rows = pd.DataFrame(cov[r], columns=['start', 'end'])
+            s0, s1 = rows['start'].clip(lower=day0), rows['end'].clip(upper=day1)
+            fig.add_trace(go.Bar(
+                y=[name] * len(rows), x=(s1 - s0).dt.total_seconds().clip(lower=20) * 1000, base=s0,
+                orientation='h', marker_color=_LANE_COLORS[_rate_kind(inst_key, r)], showlegend=False, width=0.6,
+                customdata=list(zip(rows['start'].dt.strftime('%H:%M:%S'), rows['end'].dt.strftime('%H:%M:%S'))),
+                hovertemplate="%{customdata[0]} – %{customdata[1]}<extra>" + name + "</extra>"))
+        fig.add_vrect(x0=start, x1=end, fillcolor='rgba(70,100,220,0.12)', line_width=0)
+        fig.update_layout(
+            height=60 + 34 * len(lanes), margin=dict(l=170, r=20, t=10, b=30), barmode='overlay',
+            plot_bgcolor='white', paper_bgcolor='white', font=dict(family='Space Grotesk, sans-serif'),
+            xaxis=dict(type='date', range=[day0, day1], showline=True, linecolor='black', mirror=True,
+                       tickfont=dict(color='black'), showgrid=True, gridcolor='#E5E5E5'),
+            yaxis=dict(categoryorder='array', categoryarray=lanes[::-1], showline=True, linecolor='black',
+                       mirror=True, tickfont=dict(color='black')))
+        st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
+        st.caption("Bars show when each data rate has data: grey survey, blue fast survey, green burst. "
+                   "Shaded: the chosen window.")
+        picks = [(a, b, r) for r in inst.rates if r in cov and _rate_kind(inst_key, r) != 'survey'
+                 for a, b in cov[r]]
+        if not picks:
+            st.caption("Only survey data on this day: any window within the grey bars has data.")
+            return
+        picks.sort(key=lambda x: (x[0], x[2]))
+        table = pd.DataFrame({
+            'Start': [a.strftime('%H:%M:%S') for a, _, _ in picks],
+            'End': [b.strftime('%H:%M:%S') for _, b, _ in picks],
+            'Length': [_duration_text(a, b) or "under 1 s" for a, b, _ in picks],
+            'Data Rate': [rate_label(inst_key, r) for _, _, r in picks],
+        })
+        st.session_state["_burst_rows"] = picks
+        st.dataframe(table, hide_index=True, width="stretch", key="burst_table", on_select=_pick_burst_interval,
+                     selection_mode="single-row", height=min(35 * (len(table) + 1) + 3, 320))
+        st.caption("Pick a row to fill in that interval and its data rate")
+
+
+def render_themis_form():
+    """Three steps, as in the MMS lab: instrument and probe, product, time range."""
+    from themis_data import cached_days
+    # --- 1. Instrument ---------------------------------------------------------
+    _step(1, "Instrument and Probe")
+    c_inst, c_probe = st.columns([3, 1])
+    inst_key = c_inst.selectbox("Instrument", list(INSTRUMENTS), key="inst_key",
+                                format_func=lambda k: f"{INSTRUMENTS[k].name} ({INSTRUMENTS[k].short})")
+    probe = c_probe.selectbox("Probe", list(PROBES), key="probe", format_func=PROBES.get,
+                              help="A, D and E fly near-Earth orbits (apogee about 12 R_E). B and C orbit the Moon "
+                                   "as ARTEMIS since 2011; before that they had apogees of 30 and 19 R_E.")
+    inst = INSTRUMENTS[inst_key]
+    st.caption(INSTRUMENT_DESC[inst_key])
+
+    # --- 2. Product ------------------------------------------------------------
+    _step(2, "Data Product")
+    rates = list(inst.rates)
+    if st.session_state.get(f"rate_{inst_key}") not in rates:
+        st.session_state[f"rate_{inst_key}"] = 'fgl' if inst_key == 'fgm' else rates[0]
+    cols = st.columns(3)
+    rate = cols[0].selectbox("Data Rate", rates, key=f"rate_{inst_key}", format_func=lambda r: rate_label(inst_key, r),
+                             help=RATE_HELP.get(inst_key))
+    species, col_i = '', 1
+    if inst.species:
+        species = cols[1].selectbox("Species", ['i', 'e', 'ie'], key="esa_species",
+                                    format_func=lambda s: " and ".join(SPECIES[x] for x in s))
+        col_i = 2
+    coord = cols[col_i].selectbox("Coordinates", list(COORDS), key="coord", format_func=COORDS.get,
+                                  help="GSE: X to the Sun, Z to ecliptic north. GSM: X to the Sun, Z along the dipole. "
+                                       "DSL: despun spacecraft frame, Z along the spin axis. Applies to every "
+                                       "product of the request; position falls back to GSE for DSL.")
+    level = 'l1' if inst_key == 'state' else 'l2'
+    st.caption(f"Files `th{probe}_{level}_{inst_key}_YYYYMMDD`, level {level.upper()}, one per day, read with "
+               "PySPEDAS from themis.ssl.berkeley.edu")
+
+    spec = {'inst': inst_key, 'rate': rate, 'species': species}
+    extras = st.session_state.setdefault("extra_products", [])
+    if extras:
+        st.markdown("<div class='form-note' style='text-align:left'>Load List</div>", unsafe_allow_html=True)
+        for i, s_ in enumerate(extras):
+            c_lbl, c_rm = st.columns([5, 1], vertical_alignment="center")
+            c_lbl.markdown(f"<div class='load-item'>{spec_label(s_)}</div>", unsafe_allow_html=True)
+            c_rm.button("Remove", key=f"rm_extra_{i}", on_click=_remove_spec, args=(i,), type="tertiary")
+    in_list = spec in extras
+    st.button("Already in the Load List" if in_list else "Add to the Load List", on_click=_add_spec, args=(spec,),
+              disabled=in_list,
+              help="Load several products for one interval. They are drawn as stacked panels on a shared time axis.")
+
+    # --- 3. Time range ---------------------------------------------------------
+    _step(3, "Time Range")
+    st.selectbox("Known Events", [e[0] for e in EXAMPLE_EVENTS], index=None, key="example_event",
+                 placeholder="Start from a published event (optional)", on_change=_use_example,
+                 label_visibility="collapsed")
+    start, end = _time_range_inputs()
+    specs = extras + ([spec] if spec not in extras else [])
+    seconds = (end - start).total_seconds()
+    problems = []
+    if seconds <= 0:
+        st.error("The end must be after the start")
+    else:
+        for sp in specs:
+            n = expected_samples(sp, seconds)
+            if n > MAX_SAMPLES:
+                problems.append(f"{spec_label(sp)}: about {n:,.0f} samples in {_duration_text(start, end)}, more than "
+                                f"{MAX_SAMPLES:,}. Choose a shorter interval or a lower rate.")
+        notes = [f"Duration {_duration_text(start, end)}"]
+        days, cached = 0, 0
+        for sp in specs:
+            d, c = cached_days(sp['inst'], probe, start, end)
+            days, cached = days + d, cached + c
+        if days:
+            notes.append(f"{days} day file{'s' if days != 1 else ''}"
+                         + (", all in the local cache" if cached == days else
+                            f", {days - cached} to download" if cached else ", to download"))
+        if _rate_kind(inst_key, rate) == 'burst':
+            notes.append("burst data exist only in the intervals listed below")
+        st.caption(", ".join(notes))
+        for p in problems:
+            st.warning(p)
+    _render_availability(start, end, probe, inst_key, rate)
+
+    label = f"Load {len(specs)} Products" if len(specs) > 1 else f"Load {inst.short} Data"
+    if st.button(label, type="primary", width="stretch", disabled=seconds <= 0 or bool(problems)):
+        new = {'probe': probe, 'trange': [start.strftime(_FMT), end.strftime(_FMT)], 'coord': coord, 'specs': specs}
+        with st.spinner("Loading THEMIS data with PySPEDAS"):
+            errors = _run_load(new)
+        if st.session_state.get('request') == new:
+            st.session_state["extra_products"] = specs[:-1]
+            _go('ts')
+        else:
+            st.error("Nothing could be loaded. " + "; ".join(errors))
+    st.markdown("<div class='form-note'>Data stay in this session until you export them</div>",
+                unsafe_allow_html=True)
+
+
+_PROBE_COLORS = {'a': '#d62728', 'b': '#e6a100', 'c': '#2ca02c', 'd': '#1f77b4', 'e': '#9467bd'}
+
+
+@st.cache_data(show_spinner=False, ttl=6 * 3600, max_entries=16)
+def _orbit_tracks(probes: tuple, trange: tuple, coord: str) -> dict:
+    out = {}
+    for p in probes:
+        try:
+            out[p] = load_product('state', 'pos', p, trange, coord)['Position']
+        except Exception as e:
+            out[p] = str(e)
+    return out
+
+
+def render_orbit_form():
+    """Orbit projections of the probes from the STATE position."""
+    import plotly.graph_objects as go
+    from plots import lab_style, auto_legend, PLOTLY_CONFIG
+    from physics import shue_magnetopause, fairfield_bow_shock
+    from datetime import date, time as dtime
+    _step(1, "Projection")
+    c1, c2 = st.columns(2)
+    plane = c1.selectbox("Projection Plane", ['XY', 'XZ', 'YZ'], key="orb_plane")
+    coord = c2.selectbox("Coordinates", ['GSE', 'GSM'], key="orb_coord")
+    probes = st.multiselect("Probes", list(PROBES), key="orb_probes", format_func=PROBES.get)
+    _step(2, "Time Range")
+    for k, v in (("orb_start_date", date(2008, 2, 24)), ("orb_start_time", dtime(0, 0)),
+                 ("orb_end_date", date(2008, 2, 28)), ("orb_end_time", dtime(0, 0))):
+        st.session_state.setdefault(k, v)
+    start, end = _time_range_inputs("orb_")
+    days = (end - start).total_seconds() / 86400
+    st.caption("The tail probes of the first years had orbits of 1, 2 and 4 days; the ARTEMIS probes take about "
+               "a month to circle the Earth with the Moon. Up to 31 days.")
+    go_ = st.button("Plot Orbits", type="primary", width="stretch", disabled=not (0 < days <= 31) or not probes)
+    if go_:
+        st.session_state["orb_request"] = (tuple(probes), (start.strftime(_FMT), end.strftime(_FMT)), coord.lower(),
+                                           plane)
+    req = st.session_state.get("orb_request")
+    if not req:
+        return
+    probes_, trange, crd, plane_ = req
+    with st.spinner("Loading STATE positions"):
+        tracks = _orbit_tracks(probes_, trange, crd)
+    ax = {'X': 0, 'Y': 1, 'Z': 2}
+    h, v = ax[plane_[0]], ax[plane_[1]]
+    fig = go.Figure()
+    if plane_ in ('XY', 'XZ'):       # nominal boundaries, P_dyn 2 nPa and B_z 0
+        th = np.linspace(-np.radians(150), np.radians(150), 400)
+        r_mp = shue_magnetopause(np.abs(th), 2.0, 0.0)
+        fig.add_trace(go.Scatter(x=r_mp * np.cos(th), y=r_mp * np.sin(th), mode='lines', name='Magnetopause, nominal',
+                                 line=dict(color='#8a8a8a', width=1.2, dash='dash'), hoverinfo='skip'))
+        r_bs = fairfield_bow_shock(th)
+        fig.add_trace(go.Scatter(x=r_bs * np.cos(th), y=r_bs * np.sin(th), mode='lines', name='Bow shock, nominal',
+                                 line=dict(color='#b0b0b0', width=1.2, dash='dot'), hoverinfo='skip'))
+    errors = []
+    span = 15.0
+    for p, df in tracks.items():
+        if isinstance(df, str):
+            errors.append(f"{PROBES[p]}: {df}")
+            continue
+        xyz = df[['X', 'Y', 'Z']].to_numpy()
+        span = max(span, float(np.nanmax(np.abs(xyz[:, [h, v]]))) + 3)
+        fig.add_trace(go.Scatter(x=xyz[:, h], y=xyz[:, v], mode='lines', name=f"TH{p.upper()}",
+                                 line=dict(color=_PROBE_COLORS[p], width=1.8),
+                                 customdata=df.index.strftime('%Y-%m-%d %H:%M'),
+                                 hovertemplate="%{customdata}<br>%{x:.1f}, %{y:.1f} R<sub>E</sub><extra>TH" + p.upper()
+                                               + "</extra>"))
+        fig.add_trace(go.Scatter(x=[xyz[-1, h]], y=[xyz[-1, v]], mode='markers', showlegend=False, hoverinfo='skip',
+                                 marker=dict(color=_PROBE_COLORS[p], size=8)))
+    earth = _earth_image()
+    if earth:
+        fig.add_layout_image(source=earth, xref='x', yref='y', x=0, y=0, sizex=2, sizey=2, xanchor='center',
+                             yanchor='middle', sizing='stretch', layer='above')
+    t0, t1 = trange
+    lab_style(fig, height=640, xtitle=f"{plane_[0]} {crd.upper()} [R<sub>E</sub>]",
+              ytitle=f"{plane_[1]} {crd.upper()} [R<sub>E</sub>]", title=f"THEMIS orbits | {t0[:16]} – {t1[:16]}")
+    xr = [span, -span] if h == 0 else [-span, span]
+    fig.update_xaxes(range=xr, scaleanchor='y', scaleratio=1, constrain='domain')
+    fig.update_yaxes(range=[-span, span], constrain='domain')
+    st.plotly_chart(auto_legend(fig, width=900), width="stretch", config=PLOTLY_CONFIG)
+    for e in errors:
+        st.warning(f"Not loaded: {e}")
+    st.caption("STATE positions, 1 min. Dots mark the end of each track. X points to the Sun, which is on the left "
+               "in the XY and XZ planes. Boundaries: Shue et al. (1998) magnetopause and Fairfield (1971) bow shock "
+               "for average solar wind (P_dyn 2 nPa, B_z 0).")
+
+
+@st.cache_data(show_spinner=False, max_entries=4)
+def _read_upload(raw: bytes) -> dict:
+    from themis_data import read_cdf
+    return read_cdf(raw)
+
+
+def render_upload_form():
+    """Upload a CDF file: its scalar and vector variables become datasets."""
+    _step(1, "Upload a CDF File")
+    up = st.file_uploader("CDF File", type=['cdf'], label_visibility="collapsed",
+                          help="A CDF file from THEMIS or another space physics mission, up to 200 MB.")
+    if up is None:
+        st.caption("Variables with one value or a 3- or 4-component vector per time are read, each on its own time "
+                   "axis. Plasma parameters, the cascade rate and the solar wind need data loaded from the server.")
+        return
+    try:
+        with st.spinner("Reading the file"):
+            found = _read_upload(up.getvalue())
+    except Exception as e:
+        st.error(f"Could not read the file: {e}")
+        return
+    _step(2, "Variables")
+    names = list(found)
+    vectors = [n for n in names if found[n].attrs.get('kind') == 'vector']
+    default = (vectors or names)[:3]
+    picked = st.multiselect("Variables", names, default=default, key=f"up_vars_{up.file_id}",
+                            format_func=lambda n: f"{n}  ({'vector' if found[n].attrs.get('kind') == 'vector' else 'scalar'}"
+                                                  f", {len(found[n]):,} samples)")
+    st.caption(f"{len(names)} time series in {up.name}")
+    if st.button("Open in the Lab", type="primary", width="stretch", disabled=not picked):
+        st.session_state.data = {n: found[n] for n in picked}
+        st.session_state.data_loaded = True
+        st.session_state.subsample_cache = {}
+        st.session_state.download_info = {'probe': '', 'trange': None, 'file': up.name}
+        st.session_state.request = {'file': up.name, 'specs': [], 'probe': '', 'trange': ['', ''], 'coord': ''}
+        _go('ts')
+
+
+@st.cache_resource(show_spinner=False)
+def _last_updated() -> str:
+    """Date of the deployed version: the last commit, else the newest source file."""
+    import os
+    import subprocess
+    from datetime import date
+    here = os.path.dirname(os.path.abspath(__file__))
+    try:
+        out = subprocess.run(['git', 'log', '-1', '--format=%cs'], cwd=here, capture_output=True, text=True,
+                             timeout=5).stdout.strip()
+        d = date.fromisoformat(out)
+    except Exception:
+        d = date.fromtimestamp(max(os.path.getmtime(os.path.join(here, f)) for f in os.listdir(here)
+                                   if f.endswith('.py')))
+    return d.strftime('%B %d, %Y')
+
+
 def render_data_loader():
-    from datetime import date, datetime, time as dtime
+    from datetime import date, time as dtime
     st.markdown(f"## {APP_NAME}")
     st.markdown(f"<p class='lede'>{APP_LEDE}</p>", unsafe_allow_html=True)
 
@@ -330,97 +840,37 @@ def render_data_loader():
     if st.session_state.get('data_loaded') and req:
         products, sc, when = _request_summary(req)
         c1, c2 = st.columns([4, 1], vertical_alignment="center")
-        c1.markdown(f"<div class='loaded-banner'><span>Loaded</span> {products}, {sc}, {when}</div>",
-                    unsafe_allow_html=True)
+        c1.markdown(f"<div class='loaded-banner'><span>Loaded</span> {', '.join(x for x in (products, sc, when) if x)}"
+                    "</div>", unsafe_allow_html=True)
         if c2.button("Back to Analysis", width="stretch"):
             _go('ts')
 
-    defaults = {"probe": 'd', "coord": 'gse', "instruments": ['fgm', 'esa'], "esa_species": 'ie',
+    defaults = {"probe": 'd', "coord": 'gse', "inst_key": 'fgm', "rate_fgm": 'fgl', "esa_species": 'ie',
                 "start_date": date(2008, 2, 26), "end_date": date(2008, 2, 26),
-                "start_time": dtime(4, 0), "end_time": dtime(5, 0)}
+                "start_time": dtime(4, 0), "end_time": dtime(5, 0), "orb_probes": list(PROBES)}
     for k, v in defaults.items():
         st.session_state.setdefault(k, v)
 
-    with st.container(border=True):
-        st.selectbox("Start from an example", [e[0] for e in EXAMPLE_EVENTS], index=None, key="example_event",
-                     placeholder="Pick a published interval to fill in the form", on_change=_use_example)
-        c1, c2 = st.columns(2)
-        probe = c1.selectbox("Probe", list(PROBES), key="probe", format_func=PROBES.get)
-        coord = c2.selectbox("Coordinates", list(COORDS), key="coord", format_func=COORDS.get,
-                             help="For vector fields. Position is in GSE or GSM; DSL falls back to GSE there.")
-        insts = st.multiselect("Instruments", list(INSTRUMENTS), key="instruments",
-                               format_func=lambda k: f"{INSTRUMENTS[k].short}: {INSTRUMENTS[k].name}")
-        specs = []
-        if insts:
-            cols = st.columns(len(insts))
-            for col, k in zip(cols, insts):
-                inst = INSTRUMENTS[k]
-                rates = list(inst.rates)
-                if st.session_state.get(f"rate_{k}") not in rates:
-                    st.session_state[f"rate_{k}"] = rates[0] if k != 'fgm' else 'fgl'
-                rate = col.selectbox(f"{inst.short} data rate", rates, key=f"rate_{k}",
-                                     format_func=lambda r, k=k: rate_label(k, r), help=inst.note or None)
-                species = ''
-                if inst.species:
-                    species = col.selectbox("Species", ['i', 'e', 'ie'], key="esa_species",
-                                            format_func=lambda s: " and ".join(SPECIES[x] for x in s))
-                specs.append({'inst': k, 'rate': rate, 'species': species})
+    mode = st.segmented_control(
+        "Start With", ["Load THEMIS Data", "Plot Orbits", "Upload CDF File"],
+        default="Load THEMIS Data", key="start_mode", label_visibility="collapsed",
+    ) or "Load THEMIS Data"
+    if mode == "Load THEMIS Data":
+        render_themis_form()
+    elif mode == "Plot Orbits":
+        render_orbit_form()
+    else:
+        render_upload_form()
 
-        today = date.today()
-        t1, t2, t3, t4 = st.columns(4)
-        t1.date_input("Start date", key="start_date", min_value=MISSION_START, max_value=today,
-                      format="YYYY-MM-DD", on_change=_sync_end_date)
-        t2.time_input("Start time (UTC)", key="start_time", step=60)
-        t3.date_input("End date", key="end_date", min_value=MISSION_START, max_value=today, format="YYYY-MM-DD")
-        t4.time_input("End time (UTC)", key="end_time", step=60)
-        start = datetime.combine(st.session_state["start_date"], st.session_state["start_time"])
-        end = datetime.combine(st.session_state["end_date"], st.session_state["end_time"])
-        seconds = (end - start).total_seconds()
-
-        problems = []
-        if seconds <= 0:
-            problems.append("The end must be after the start.")
-        if not specs:
-            problems.append("Choose at least one instrument.")
-        for sp in specs:
-            n = expected_samples(sp, max(seconds, 0))
-            if n > MAX_SAMPLES:
-                problems.append(f"{spec_label(sp)}: about {n:,.0f} samples in {_duration_text(start, end)}, more "
-                                f"than {MAX_SAMPLES:,}. Choose a shorter interval or a lower rate.")
-        for p in problems:
-            st.caption(p)
-        if seconds > 0 and specs and not problems:
-            st.caption(f"{_duration_text(start, end)} of {PROBES[probe]}. Files are fetched by day from "
-                       "themis.ssl.berkeley.edu, so the first load of a day takes longer; burst and wave products "
-                       "exist only in parts of each orbit.")
-        if st.button("Load Data", type="primary", disabled=bool(problems)):
-            new = {'probe': probe, 'trange': [start.strftime(_FMT), end.strftime(_FMT)], 'coord': coord,
-                   'specs': specs}
-            with st.spinner("Loading THEMIS data with PySPEDAS"):
-                errors = _run_load(new)
-            if st.session_state.get('request') == new:
-                for e in errors:
-                    st.warning(f"Not loaded: {e}")
-                _go('ts')
-            else:
-                st.error("Nothing could be loaded: " + "; ".join(errors))
-
-    with st.expander("About THEMIS and ARTEMIS"):
-        st.markdown(
-            "THEMIS (Time History of Events and Macroscale Interactions during Substorms) launched five identical "
-            "probes in February 2007 to time the onset of substorms in the magnetotail "
-            "([Angelopoulos 2008](https://doi.org/10.1007/s11214-008-9336-1)). Since 2010–2011 probes B and C "
-            "orbit the Moon as ARTEMIS and sample the solar wind, the magnetosheath and the distant tail; "
-            "probes A, D and E remain in near-Earth orbits. Each probe carries a fluxgate (FGM) and a search-coil "
-            "(SCM) magnetometer, an electric field instrument (EFI), electrostatic analysers (ESA) and solid state "
-            "telescopes (SST). Survey data cover each orbit; fast survey and burst data cover selected parts.")
     st.markdown(
-        """
+        f"""
         <div class="ack">
             We acknowledge NASA contract NAS5-02099 and V. Angelopoulos for use of data from the THEMIS mission,
             C. W. Carlson and J. P. McFadden for ESA data, K. H. Glassmeier, U. Auster and W. Baumjohann for FGM
             data, J. W. Bonnell and F. S. Mozer for EFI data, and A. Roux and O. Le Contel for SCM data.
-            <p class="author">Built by <a href="https://dwojcik1.github.io" target="_blank">Dariusz A. Wójcik</a></p>
+            <a href="https://doi.org/10.1007/s11214-008-9336-1" target="_blank">Angelopoulos 2008, Space Sci. Rev.</a>
+            <p class="author">Built by <a href="https://dwojcik1.github.io" target="_blank">Dariusz A. Wójcik</a>,
+            Last updated: {_last_updated()}.</p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -446,7 +896,7 @@ def _render_export(data: dict):
     stem = "".join(ch if ch.isalnum() else "_" for ch in name.lower()).strip("_")
     probe = st.session_state.get('download_info', {}).get('probe', '')
     sep, ext, mime = (',', 'csv', 'text/csv') if fmt.startswith("CSV") else ('\t', 'txt', 'text/plain')
-    st.download_button(f"Download {ext.upper()}", data=lambda: df.to_csv(sep=sep), file_name=f"th{probe}_{stem}.{ext}",
+    st.download_button(f"Download {ext.upper()}", data=lambda: df.to_csv(sep=sep), file_name=f"{'th' + probe if probe else 'themis'}_{stem}.{ext}",
                        mime=mime, width="stretch", on_click="ignore")
 
 
@@ -461,20 +911,26 @@ def render_sidebar() -> int:
         req = st.session_state.get('request')
         pts = 50_000
         if loaded and req:
-            _sb_label("Loaded data", first=True)
-            products, sc, when = _request_summary(req)
-            st.markdown(f"<div class='sb-card'><b>{products}</b><br>{sc}, "
-                        f"{_duration_text(*[pd.Timestamp(t) for t in req['trange']])}"
-                        f"<br><span class='mono'>{when}</span></div>", unsafe_allow_html=True)
-            c1, c2 = st.columns(2)
-            if c1.button("← Earlier", width="stretch", help="Same products, the window just before this one"):
-                with st.spinner("Loading"):
-                    _shift_request(-1)
-                st.rerun()
-            if c2.button("Later →", width="stretch", help="Same products, the window just after this one"):
-                with st.spinner("Loading"):
-                    _shift_request(+1)
-                st.rerun()
+            _sb_label("Loaded Data", first=True)
+            if req.get('file'):
+                st.markdown(f"<div class='sb-card'><b>{req['file']}</b><br>{len(data)} variable"
+                            f"{'s' if len(data) != 1 else ''}</div>", unsafe_allow_html=True)
+            else:
+                products, sc, when = _request_summary(req)
+                reg = region_label(st.session_state.get('download_info', {}))
+                st.markdown(f"<div class='sb-card'><b>{products}</b><br>{sc}, "
+                            f"{_duration_text(*[pd.Timestamp(t) for t in req['trange']])}"
+                            f"<br><span class='mono'>{when}</span>" + (f"<br>{reg}" if reg else "") + "</div>",
+                            unsafe_allow_html=True)
+                c1, c2 = st.columns(2)
+                if c1.button("← Earlier", width="stretch", help="Same products, the window just before this one"):
+                    with st.spinner("Loading"):
+                        _shift_request(-1)
+                    st.rerun()
+                if c2.button("Later →", width="stretch", help="Same products, the window just after this one"):
+                    with st.spinner("Loading"):
+                        _shift_request(+1)
+                    st.rerun()
             if err := st.session_state.pop('sidebar_error', None):
                 st.caption(f"Could not load that window: {err}")
             if st.button("New Request", width="stretch", help="Back to the data form, filled in with this request"):
@@ -484,7 +940,7 @@ def render_sidebar() -> int:
             largest = max((len(v) for v in data.values() if isinstance(v, pd.DataFrame)), default=0)
             if st.session_state.get("plot_res") not in _RESOLUTIONS:
                 st.session_state["plot_res"] = 50_000
-            res = st.select_slider("Plot resolution", _RESOLUTIONS, key="plot_res",
+            res = st.select_slider("Plot Resolution", _RESOLUTIONS, key="plot_res",
                                    format_func=lambda v: "Full" if v == 0 else f"{v // 1000}k",
                                    help="Points drawn per time-series plot. Each time bin keeps its minimum and "
                                         "maximum, so spikes stay visible. Analysis always uses every sample.")
@@ -493,15 +949,20 @@ def render_sidebar() -> int:
                 shown = min(pts, largest)
                 st.caption(f"{shown:,} of {largest:,} samples drawn ({100 * shown / largest:.0f}%)")
 
-            _sb_label("Tools")
-            c1, c2 = st.columns(2)
+        _sb_label("Tools", first=not (loaded and req))
+        c1, c2 = st.columns(2)
+        if loaded:
             with c1.popover("Export", width="stretch"):
                 _render_export(data)
-            with c2.popover("Share Link", width="stretch"):
-                st.caption("This link reopens the same probe, products, interval and page. "
-                           "The address bar holds it too.")
-                st.code(_share_link(), language=None, wrap_lines=True)
-        st.checkbox("Show timing", key="perf_telemetry", help="Show how long downloads and computations take")
+            if _share_params():
+                with c2.popover("Share Link", width="stretch"):
+                    st.caption("This link reopens the same probe, products, interval and page. "
+                               "The address bar holds it too.")
+                    st.code(_share_link(), language=None, wrap_lines=True)
+            c1, c2 = st.columns(2)
+        if c1.button("Mission Info", width="stretch", help="About the THEMIS and ARTEMIS missions"):
+            view_mission_modal()
+        st.checkbox("Show Timing", key="perf_telemetry", help="Show how long downloads and computations take")
         st.markdown("<div class='sidebar-author'>Built by "
                     "<a href='https://dwojcik1.github.io' target='_blank'>Dariusz A. Wójcik</a></div>",
                     unsafe_allow_html=True)
@@ -513,7 +974,7 @@ def render_sidebar() -> int:
 # Shared helpers for the analysis pages
 # ============================================================================
 
-_MAGNITUDES = ('bt', 'et', 'vt')
+_MAGNITUDES = ('bt', 'et', 'vt', 't')
 
 
 def _probe_of(df, info) -> str:
@@ -522,10 +983,11 @@ def _probe_of(df, info) -> str:
 
 def _interval_title(probe, label, coord, index) -> str:
     a, b = index[0], index[-1]
+    sc = f"TH{probe}" if probe and probe != '?' else ''
     if a.date() == b.date():
-        parts = (f"TH{probe}", label, coord, a.strftime('%d %B %Y'), f"{a:%H:%M:%S} – {b:%H:%M:%S}")
+        parts = (sc, label, coord, a.strftime('%d %B %Y'), f"{a:%H:%M:%S} – {b:%H:%M:%S}")
     else:
-        parts = (f"TH{probe}", label, coord, f"{a:%d %b %Y %H:%M} – {b:%d %b %Y %H:%M}")
+        parts = (sc, label, coord, f"{a:%d %b %Y %H:%M} – {b:%d %b %Y %H:%M}")
     return " | ".join(p for p in parts if p)
 
 
@@ -551,6 +1013,8 @@ def _dataset_line(key, df, info) -> str:
     rate_txt = rate_label(inst_key, rate).split(',')[0].lower() if inst_key in INSTRUMENTS else rate
     dt = _cadence(df)
     cadence = f"{1 / dt:.4g} samples/s" if dt and dt <= 1 else f"one sample every {dt:.3g} s"
+    if instr == 'CDF':
+        return f"{key} from {info.get('file', 'the uploaded file')}, {cadence}, {len(df):,} samples"
     return f"TH{probe} {instr} {rate_txt}, level {df.attrs.get('level', 'L2')}, {cadence}, {len(df):,} samples"
 
 
@@ -618,7 +1082,7 @@ def _line_panel(key, df, subsample_pts):
     for i, c in enumerate(plot_df.columns):
         if scalar:
             color = ["#000000", "#d62728", "#1f77b4", "#2ca02c"][i % 4]
-        elif str(c).lower() in ('bt', 'vt', 'et', 'r'):
+        elif str(c).lower() in ('bt', 'vt', 'et', 'r', 't'):
             color = '#000000'
         else:
             color = COMPONENT_COLORS[i % 3]
@@ -822,6 +1286,8 @@ def _compute_plasma_button(info, key: str, label: str = "Compute Plasma Paramete
 
 def render_plasma_page(datasets: dict, info: dict, subsample_pts: int):
     import pandas as pd
+    if _server_only(info, "Plasma Parameters"):
+        return
     st.markdown("### Plasma Parameters")
     probe = info.get('probe', '').upper()
     res = _plasma_params(info)
@@ -1530,6 +1996,8 @@ def render_cascade_analysis(datasets: dict, info: dict, subsample_pts: int):
     import plotly.graph_objects as go
     from physics import alfven_units, correlation_time, angle_deg, _E, _MP
     from plots import lab_style, auto_legend
+    if _server_only(info, "Energy Cascade Rate"):
+        return
     st.markdown("### Energy Cascade Rate")
     probe, trange = info.get('probe', ''), info.get('trange')
     key = (probe, tuple(trange))
@@ -1558,7 +2026,7 @@ def render_cascade_analysis(datasets: dict, info: dict, subsample_pts: int):
     nsamp = int(np.isfinite(v[:, 0]).sum())
     dur = nsamp * dt
     c1, c2 = st.columns([1, 2])
-    max_s = c1.number_input("Largest lag [s]", min_value=float(f"{10 * dt:.3g}"), max_value=float(f"{len(v) * dt / 2:.4g}"),
+    max_s = c1.number_input("Largest Lag [s]", min_value=float(f"{10 * dt:.3g}"), max_value=float(f"{len(v) * dt / 2:.4g}"),
                             value=float(f"{len(v) * dt / 4:.3g}"), format="%.4g", key=f"cas_max_{key}")
     lags, res = _cascade(np.ascontiguousarray(v), np.ascontiguousarray(b_a), dt, max(2, int(max_s / dt)))
     tau = lags * dt
@@ -1574,13 +2042,28 @@ def render_cascade_analysis(datasets: dict, info: dict, subsample_pts: int):
         else (lo_d + 0.3 * (hi_d - lo_d), lo_d + 0.7 * (hi_d - lo_d))
     if dflt[1] - dflt[0] < 0.1:
         dflt = (lo_d + 0.3 * (hi_d - lo_d), lo_d + 0.7 * (hi_d - lo_d))
-    rng = c2.slider("Average over log₁₀ τ [s]", lo_d, hi_d, dflt, step=0.05, key=f"cas_rng_{key}",
-                    help="Defaults to the inertial range, from the ion scale to the correlation time")
-    sel = (tau >= 10 ** rng[0]) & (tau <= 10 ** rng[1]) & np.isfinite(res['eps'])
+    # The lag range changes with the largest lag: keep a range chosen earlier inside it, rounded to the
+    # slider step (a value off the step grid or outside the bounds makes the slider ignore it)
+    snap = lambda x: round(round(x / 0.05) * 0.05, 2)
+    lo_s, hi_s = snap(lo_d), snap(hi_d)
+    if hi_s - lo_s < 0.1:
+        rng = (lo_d, hi_d)
+        c2.caption("Too few lags to choose a range: ε is averaged over all of them. Raise the largest lag or "
+                   "load a longer interval.")
+    else:
+        rk = f"cas_rng_{key}"
+        if rk in st.session_state:
+            a, b = (min(max(snap(x), lo_s), hi_s) for x in st.session_state[rk])
+            st.session_state[rk] = (a, b) if b - a >= 0.05 else (snap(dflt[0]), snap(dflt[1]))
+        rng = c2.slider("Average Over log₁₀ τ [s]", lo_s, hi_s, step=0.05, key=rk,
+                        **({} if rk in st.session_state else {'value': (min(max(snap(dflt[0]), lo_s), hi_s),
+                                                                         min(max(snap(dflt[1]), lo_s), hi_s))}),
+                        help="Lags averaged for ε, shaded in the plot. Defaults to the inertial range, from the "
+                             "ion scale to the correlation time.")
+    sel = (tau >= 10 ** rng[0] * 0.999) & (tau <= 10 ** rng[1] * 1.001) & np.isfinite(res['eps'])
 
     fig = go.Figure()
-    if ok_rng:
-        fig.add_vrect(x0=tau_i, x1=tau_c, fillcolor="rgba(53,102,214,0.07)", line_width=0, layer='below')
+    fig.add_vrect(x0=10 ** rng[0], x1=10 ** rng[1], fillcolor="rgba(53,102,214,0.10)", line_width=0, layer='below')
     for name, k, color, width in (("ε<sup>+</sup>", 'eps_p', '#d62728', 1.2), ("ε<sup>−</sup>", 'eps_m', '#1f77b4', 1.2),
                                   ("ε", 'eps', 'black', 2.0)):
         y = res[k]
@@ -1626,7 +2109,8 @@ def render_cascade_analysis(datasets: dict, info: dict, subsample_pts: int):
         f"{inp['source']}, {_period(df)}. Elsasser fields z± = v ± b with b = B/√(μ₀ρ) at the mean density, Taylor's "
         "hypothesis along the mean flow U: ε± = 3⟨(δz∓·Û)|δz±|²⟩/(4Uτ), ε = (ε⁺ + ε⁻)/2 (Politano and Pouquet "
         "1998; Sorriso-Valvo et al. 2007). Filled markers: ε > 0, a direct cascade; open markers: ε < 0. The shaded "
-        "band runs from the Taylor-shifted ion scale (larger of ρ_i and d_i) to the correlation time of B. The law "
+        "band is the averaged range; by default it runs from the Taylor-shifted ion scale (larger of ρ_i and d_i, "
+        "dotted line) to the correlation time of B. The law "
         "assumes homogeneous, isotropic, incompressible turbulence; typical values are 10²–10⁴ J kg⁻¹ s⁻¹ in the "
         "solar wind at 1 au and 10⁵–10⁸ in the magnetosheath.")
     if np.isfinite(n_corr) and n_corr < 10:
@@ -1714,13 +2198,486 @@ The angle brackets average over the whole interval or over a moving window. PVI 
 
 
 # ============================================================================
+# Event overview
+# ============================================================================
+
+_OVERVIEW_PANELS = ["Magnetic Field B", "Electric Field E", "Density", "Ion Velocity", "Electron Velocity",
+                    "Temperature", "Ion Spectrogram", "Electron Spectrogram"]
+_OVERVIEW_DEFAULT = ["Magnetic Field B", "Density", "Ion Velocity", "Ion Spectrogram", "Electron Spectrogram"]
+
+
+def _server_only(info, title: str) -> bool:
+    """True (after a note) when the loaded data came from an uploaded file."""
+    if info.get('probe') and info.get('trange'):
+        return False
+    st.markdown(f"### {title}")
+    st.info("This page needs THEMIS data loaded from the server, not an uploaded file.")
+    return True
+
+
+def _overview_loader(name: str, probe: str, fast: bool, tr: tuple):
+    esa = 'f' if fast else 'r'
+    if name == "Magnetic Field B":
+        return load_product('fgm', 'fgl' if fast else 'fgs', probe, tr, 'gse')['FGM']
+    if name == "Electric Field E":
+        return load_product('efi', 'eff' if fast else 'efs', probe, tr, 'gse')['EFI']
+    if name in ("Density", "Temperature"):
+        out = {}
+        for s, who in (('i', 'Ion'), ('e', 'Electron')):
+            try:
+                out[who] = load_product('esa', esa, probe, tr, 'gse', s)[f"{who} {name.lower()}"]
+            except Exception:
+                pass
+        if not out:
+            raise ValueError(f"no ESA {name.lower()} in this interval")
+        return out
+    who = 'Ion' if name.startswith('Ion') else 'Electron'
+    d = load_product('esa', esa, probe, tr, 'gse', who[0].lower())
+    return d[f"{who} velocity"] if name.endswith('Velocity') else d[f"{who} energy flux"]
+
+
+def _overview_data(probe: str, fast: bool, trange: tuple, panels: tuple):
+    store = st.session_state.setdefault('overview_cache', {})
+    if store.get('_key') != (probe, fast, trange):
+        store.clear()
+        store['_key'] = (probe, fast, trange)
+    out, errors = {}, []
+    for name in panels:
+        if name not in store:
+            try:
+                store[name] = ('ok', _overview_loader(name, probe, fast, trange))
+            except Exception as e:
+                store[name] = ('error', str(e))
+        status, value = store[name]
+        if status == 'ok':
+            out[name] = value
+        else:
+            errors.append(f"{name}: {value}")
+    return out, errors
+
+
+def render_overview(datasets: dict, info: dict, subsample_pts: int):
+    from plots import plot_stack, PLOTLY_CONFIG, COMPONENT_COLORS
+    if _server_only(info, "Event Overview"):
+        return
+    st.markdown("### Event Overview")
+    trange = tuple(info['trange'])
+    c1, c2 = st.columns(2)
+    probes = list(PROBES)
+    probe = c1.selectbox("Probe", probes, index=probes.index(info['probe']), key="ov_probe", format_func=PROBES.get)
+    res = c2.segmented_control("Resolution", ["Survey", "Fast Survey"], default="Survey", key="ov_res",
+                               help="Survey: FGM spin fit, EFI spin fit and ESA reduced moments, every 3 s, the whole "
+                                    "orbit. Fast survey: FGM 4/s, EFI 8/s and ESA full-distribution moments, only in "
+                                    "each orbit's science zone.") or "Survey"
+    panels = st.pills("Panels", _OVERVIEW_PANELS, selection_mode="multi", default=_OVERVIEW_DEFAULT, key="ov_panels")
+    if not panels:
+        st.caption("Pick at least one panel")
+        return
+    fast = res == "Fast Survey"
+    with st.spinner("Loading the overview panels"), _timed("Overview", st.session_state.get("perf_telemetry", False)):
+        data, errors = _overview_data(probe, fast, trange, tuple(p for p in _OVERVIEW_PANELS if p in panels))
+    budget = max(3000, subsample_pts // 4)
+    out = []
+
+    def line(df, cols, names, colors, ytitle, log=False):
+        sub = _subsample_df(df[cols], budget)
+        out.append({'kind': 'lines', 'log': log, 'ytitle': ytitle,
+                    'traces': [(n, sub.index, sub[c].to_numpy(), col) for c, n, col in zip(cols, names, colors)]})
+    first_index = None
+    for name in _OVERVIEW_PANELS:
+        if name not in panels or name not in data:
+            continue
+        d = data[name]
+        if first_index is None:
+            first_index = next(iter(d.values())).index if isinstance(d, dict) else d.index
+        if name == "Magnetic Field B":
+            line(d, ['Bx', 'By', 'Bz', 'Bt'], ['Bx', 'By', 'Bz', '|B|'], COMPONENT_COLORS[:3] + ['#000000'],
+                 "B GSE<br>[nT]")
+        elif name == "Electric Field E":
+            line(d, ['Ex', 'Ey', 'Ez'], ['Ex', 'Ey', 'Ez'], COMPONENT_COLORS[:3], "E GSE<br>[mV/m]")
+        elif name.endswith("Velocity"):
+            s = 'i' if name.startswith('Ion') else 'e'
+            line(d, ['Vx', 'Vy', 'Vz'], [f"V{s}x", f"V{s}y", f"V{s}z"], COMPONENT_COLORS[:3],
+                 f"V<sub>{s}</sub> GSE<br>[km/s]")
+        elif name in ("Density", "Temperature"):
+            col = 'N' if name == "Density" else 'T'
+            sym = 'N' if name == "Density" else 'T'
+            traces = []
+            for who, s, colr in (('Ion', 'i', '#000000'), ('Electron', 'e', '#d62728')):
+                if who in d:
+                    sub = _subsample_df(d[who][[col]], budget)
+                    traces.append((f"{sym}<sub>{s}</sub>", sub.index, sub[col].to_numpy(), colr))
+            out.append({'kind': 'lines', 'traces': traces, 'log': True,
+                        'ytitle': "N<br>[cm⁻³]" if name == "Density" else "T<br>[eV]"})
+        else:
+            who = 'Ion' if name.startswith('Ion') else 'Electron'
+            out.append(_spectrogram_panel(who, d))
+    for e in errors:
+        st.warning(f"Not loaded: {e}")
+    if not out:
+        return
+    st.plotly_chart(plot_stack(out, title=_interval_title(probe.upper(), "Overview", '', first_index)),
+                    width="stretch", config=PLOTLY_CONFIG)
+    st.caption(f"TH{probe.upper()}, FGM {'low rate' if fast else 'spin fit'}, EFI {'fast survey' if fast else 'spin fit'} "
+               f"and ESA {'full' if fast else 'reduced'} moments and omnidirectional energy spectra (energy flux, "
+               "eV/(cm² s sr eV)), GSE. Panels share the time axis. These products are loaded for the overview only; "
+               "load them from the data form to analyse them.")
+
+
+# ============================================================================
+# Solar wind and region
+# ============================================================================
+
+ORBIT_PAD_H = 16  # hours of orbit shown either side of the interval
+
+
+@st.cache_data(show_spinner=False, ttl=3600, max_entries=8)
+def _context_inputs(probe: str, trange: tuple):
+    """OMNI around the interval and STATE positions (GSE, GSM) of one probe, in R_E."""
+    import pandas as pd
+    from themis_data import load_omni
+    t0, t1 = pd.Timestamp(trange[0]), pd.Timestamp(trange[1])
+    pad = max(pd.Timedelta(hours=2), t1 - t0)
+    omni = load_omni(t0 - pad, t1 + pad)
+    wide = (str(t0 - pd.Timedelta(hours=ORBIT_PAD_H)), str(t1 + pd.Timedelta(hours=ORBIT_PAD_H)))
+    pos = {c: load_product('state', 'pos', probe, wide, c)['Position'][['X', 'Y', 'Z']] for c in ('gse', 'gsm')}
+    return omni, pos['gse'], pos['gsm']
+
+
+def _upstream_at(omni, index):
+    """OMNI interpolated to the given times; short gaps (up to 10 min) are bridged."""
+    if omni.empty:
+        return omni.reindex(index)
+    o = omni.interpolate(method='time', limit=10, limit_area='inside')
+    return o.reindex(o.index.union(index)).interpolate(method='time', limit_area='inside').reindex(index)
+
+
+_REGION_COLORS = {'Solar wind': '#e6a100', 'Magnetosheath': '#2e8b57', 'Magnetosphere': '#3566d6',
+                  'Unknown': '#888888'}
+
+
+def _region_result(probe, trange):
+    import pandas as pd
+    from physics import classify_region, FAIRFIELD_BS_NOSE
+    omni, gse, gsm = _context_inputs(probe, tuple(trange))
+    t0, t1 = pd.Timestamp(trange[0]), pd.Timestamp(trange[1])
+    sel = (gse.index >= t0 - pd.Timedelta(seconds=45)) & (gse.index <= t1 + pd.Timedelta(seconds=45))
+    g, m = gse[sel], gsm.reindex(gse.index[sel], method='nearest', tolerance=pd.Timedelta(seconds=20))
+    if g.empty:
+        raise ValueError("no STATE positions in this interval")
+    up = _upstream_at(omni, g.index)
+    nominal = bool(up[['Pdyn', 'Bz_GSM']].isna().all().any())
+    if nominal:
+        up['Pdyn'], up['Bz_GSM'], up['BSN_x'] = 2.0, 0.0, np.nan
+    for c in ('Pdyn', 'Bz_GSM', 'BSN_x'):
+        up[c] = up[c].fillna(up[c].median())
+    nose = np.hypot(np.hypot(up['BSN_x'], up['BSN_y'].fillna(0)), up['BSN_z'].fillna(0)).to_numpy()
+    if nominal or not np.isfinite(nose).any():
+        nose = np.full(len(up), FAIRFIELD_BS_NOSE)
+    res = classify_region(g.to_numpy(), m.to_numpy(), up['Pdyn'].to_numpy(), up['Bz_GSM'].to_numpy(), nose)
+    return dict(omni=omni, gse=gse, gsm=gsm, times=g.index, up=up, nose=nose, nominal=nominal, **res)
+
+
+def _pd_mode(values) -> str:
+    vals, counts = np.unique(np.asarray(values, dtype=str), return_counts=True)
+    return str(vals[np.argmax(counts)]) if len(vals) else ''
+
+
+def region_label(info) -> str:
+    """Short region label of the loaded interval if computed already this session, else ''."""
+    res = st.session_state.get('region_cache', {}).get((info.get('probe'), tuple(info.get('trange') or ())))
+    if not res:
+        return ''
+    near = _pd_mode(res['near'])
+    return _pd_mode(res['region']) + (f", near the {near}" if near else '')
+
+
+@st.cache_resource(show_spinner=False)
+def _earth_image() -> str:
+    """assets/earth.png mirrored so the day side faces left (+X on a reversed axis), as a data URI."""
+    import base64
+    import io
+    from pathlib import Path
+    from PIL import Image, ImageOps
+    path = Path(__file__).parent / 'assets' / 'earth.png'
+    if not path.exists():
+        return ''
+    im = ImageOps.mirror(Image.open(path).convert('RGBA')).resize((160, 160), Image.LANCZOS)
+    buf = io.BytesIO()
+    im.save(buf, format='PNG', optimize=True)
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+def _omni_rows(res, up):
+    med = up.median(numeric_only=True)
+
+    def f(key, fmt, unit=''):
+        v = med.get(key, np.nan)
+        return (format(v, fmt) + (f" {unit}" if unit else '')) if np.isfinite(v) else "n/a"
+    cone = np.degrees(np.arccos(np.clip(abs(med.get('Bx', np.nan)) / med.get('B', np.nan), 0, 1)))
+    nose = float(np.nanmedian(res['nose']))
+    return [("|B|", f('B', '.1f', 'nT')),
+            ("B<sub>y</sub>, B<sub>z</sub> GSM", f"{f('By_GSM', '.1f')}, {f('Bz_GSM', '.1f', 'nT')}"),
+            ("Cone angle", f"{cone:.0f}°" if np.isfinite(cone) else "n/a"),
+            ("Speed", f('V', '.0f', 'km/s')),
+            ("Density", f('n', '.1f', 'cm<sup>−3</sup>')),
+            ("Dynamic pressure", f('Pdyn', '.2f', 'nPa')),
+            ("Proton β", f('beta', '.2g')),
+            ("Alfvén, magnetosonic Mach", f"{f('M_A', '.1f')}, {f('M_ms', '.1f')}"),
+            ("SYM-H", f('SYM_H', '.0f', 'nT')),
+            ("Bow shock nose", f"{nose:.1f} R<sub>E</sub>" if np.isfinite(nose) else "n/a")]
+
+
+def render_context_page(datasets: dict, info: dict, subsample_pts: int):
+    import pandas as pd
+    import plotly.graph_objects as go
+    from plots import lab_style, auto_legend, PLOTLY_CONFIG
+    from physics import shue_magnetopause, fairfield_bow_shock
+    if _server_only(info, "Solar Wind and Region"):
+        return
+    st.markdown("### Solar Wind and Region")
+    probe, trange = info['probe'], tuple(info['trange'])
+    cache = st.session_state.setdefault('region_cache', {})
+    key = (probe, trange)
+    if key not in cache:
+        try:
+            with st.spinner("Loading OMNI solar wind and STATE positions"):
+                cache[key] = _region_result(probe, trange)
+        except Exception as e:
+            st.error(f"Could not determine the region: {e}")
+            return
+        st.rerun()  # the sidebar was drawn before this page: redraw it with the region
+    res = cache[key]
+    up, times = res['up'], res['times']
+    if res.get('nominal'):
+        st.warning("OMNI has no solar wind data for this interval yet (it is published one to two months behind). "
+                   "The region uses average conditions, P_dyn 2 nPa and B_z 0, so treat it as a rough guide; the "
+                   "model field is not computed.")
+
+    regions, counts = np.unique(res['region'].astype(str), return_counts=True)
+    main_reg = str(regions[np.argmax(counts)])
+    near = _pd_mode(res['near'])
+    pos = res['gse'].reindex(times).to_numpy()
+    r_med = float(np.nanmedian(res['r']))
+    g = res['gsm'].reindex(times)
+    mlt = (12 + np.degrees(np.arctan2(np.nanmedian(g['Y']), np.nanmedian(g['X']))) / 15) % 24
+    d_mp, d_bs = float(np.nanmedian(res['d_mp'])), float(np.nanmedian(res['d_bs']))
+    mixed = ", ".join(f"{r} {100 * c / counts.sum():.0f} %" for r, c in zip(regions, counts)) if len(regions) > 1 else ''
+    r_e = "R<sub>E</sub>"
+    rows = [("Region", f"<span class='word'><b>{main_reg}</b></span>")]
+    if near:
+        rows.append(("Boundary", f"<span class='word'>Near the {near}</span>"))
+    if mixed:
+        rows.append(("Time in each region", f"<span class='word'>{mixed}</span>"))
+    rows += [("Position GSE", f"X {np.nanmedian(pos[:, 0]):.1f}, Y {np.nanmedian(pos[:, 1]):.1f}, "
+                              f"Z {np.nanmedian(pos[:, 2]):.1f} {r_e}"),
+             ("Distance, local time", f"{r_med:.1f} {r_e}, {mlt:.1f} h MLT"),
+             ("Magnetopause", f"{abs(d_mp):.1f} {r_e} {'outside' if d_mp > 0 else 'inside'}")]
+    if np.isfinite(d_bs):
+        rows.append(("Bow shock", f"{abs(d_bs):.1f} {r_e} {'upstream' if d_bs > 0 else 'downstream'}"))
+    fgm = next((df for df in datasets.values() if df.attrs.get('instrument') == 'FGM' and 'Bt' in df), None)
+    b_imf = float(np.nanmedian(up['B'])) if 'B' in up else np.nan
+    if fgm is not None and np.isfinite(b_imf) and b_imf > 0:
+        rows.append(("|B| / |B<sub>IMF</sub>|", f"{np.nanmedian(fgm['Bt']) / b_imf:.2g}"))
+    c1, c2 = st.columns(2, gap="large")
+    with c1:
+        st.markdown(f"#### TH{probe.upper()} Position")
+        st.markdown(_table_html(rows), unsafe_allow_html=True)
+        st.caption("Region from the model boundaries below. Near means within the model scatter of a boundary, "
+                   "1 R_E for the magnetopause and 1.5 R_E for the bow shock. Distances are the shortest ones to the "
+                   "model surfaces. |B| / |B_IMF| is about 1 in the solar wind and grows to 2 to 4 across the bow "
+                   "shock. In the distant tail, as ARTEMIS sees it, the models are extrapolated: check the region "
+                   "in the data.")
+    with c2:
+        st.markdown("#### Upstream Solar Wind (OMNI)")
+        if res.get('nominal'):
+            st.caption("No OMNI data for this interval yet.")
+        else:
+            st.markdown(_table_html(_omni_rows(res, up)), unsafe_allow_html=True)
+            st.caption("Medians over the interval of 1-min OMNI data, time-shifted to the bow shock nose "
+                       "(King and Papitashvili 2005). The cone angle is between the IMF and the Sun-Earth line; "
+                       "below about 45° the subsolar shock is quasi-parallel and a foreshock forms upstream of it.")
+
+    t0, t1 = pd.Timestamp(trange[0]), pd.Timestamp(trange[1])
+    st.markdown("#### Position Against the Model Boundaries")
+    pdyn, bz = float(np.nanmedian(up['Pdyn'])), float(np.nanmedian(up['Bz_GSM']))
+    nose = float(np.nanmedian(res['nose']))
+    th = np.linspace(0, np.radians(150), 300)
+    r_mp = shue_magnetopause(th, pdyn, bz)
+    phi = np.linspace(-np.radians(150), np.radians(150), 600)
+    r_bs = fairfield_bow_shock(phi, nose)
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=(r_mp * np.cos(th))[::-1].tolist() + (r_mp * np.cos(th)).tolist(),
+                             y=(-r_mp * np.sin(th))[::-1].tolist() + (r_mp * np.sin(th)).tolist(),
+                             mode='lines', name='Magnetopause (Shue et al. 1998)',
+                             line=dict(color=_REGION_COLORS['Magnetosphere'], width=2)))
+    fig.add_trace(go.Scatter(x=r_bs * np.cos(phi), y=r_bs * np.sin(phi), mode='lines',
+                             name='Bow shock (Fairfield 1971, scaled)',
+                             line=dict(color=_REGION_COLORS['Solar wind'], width=2)))
+    track = res['gse']
+    rho = np.sign(track['Y'].where(track['Y'] != 0, 1)) * np.hypot(track['Y'], track['Z'])
+    fig.add_trace(go.Scatter(x=track['X'], y=rho, mode='lines', name=f'TH{probe.upper()} orbit, ±{ORBIT_PAD_H} h',
+                             line=dict(color='#444', width=2)))
+    sel = (track.index >= t0) & (track.index <= t1)
+    fig.add_trace(go.Scatter(x=track['X'][sel] if sel.any() else track['X'].reindex(times),
+                             y=rho[sel] if sel.any() else rho.reindex(times), mode='lines+markers',
+                             name='Loaded interval', line=dict(color='#d62728', width=3),
+                             marker=dict(size=7, color='#d62728')))
+    earth = _earth_image()
+    if earth:
+        fig.add_layout_image(source=earth, xref='x', yref='y', x=0, y=0, sizex=2, sizey=2, xanchor='center',
+                             yanchor='middle', sizing='stretch', layer='above')
+    x_hi = max(nose + 5, float(np.nanmax(track['X'])) + 4)
+    x_lo = min(-25.0, float(np.nanmin(track['X'])) - 4)
+    y_lim = max(25.0, float(np.nanmax(np.abs(rho))) + 4)
+    lab_style(fig, height=560, xtitle="X GSE [R<sub>E</sub>]", ytitle="±√(Y² + Z²) GSE [R<sub>E</sub>], sign of Y",
+              title=f"TH{probe.upper()} | {t0:%d %B %Y} | P<sub>dyn</sub> {pdyn:.2f} nPa, B<sub>z</sub> {bz:.1f} nT")
+    fig.update_xaxes(range=[x_hi, x_lo], scaleanchor='y', scaleratio=1, constrain='domain')
+    fig.update_yaxes(range=[-y_lim, y_lim], constrain='domain')
+    st.plotly_chart(auto_legend(fig, width=900), width="stretch", config=PLOTLY_CONFIG)
+    st.caption("The magnetopause is the Shue et al. (1998) model for the upstream P_dyn and B_z (GSM). The bow shock "
+               "is the Fairfield (1971) average surface scaled so its nose matches the OMNI bow shock nose (Farris "
+               "and Russell 1994 standoff distance). Both surfaces are taken as rotationally symmetric about the X "
+               "axis. The models scatter by about 1 R_E (magnetopause) and 1.5 R_E (bow shock).")
+    if len(times) > 2:
+        figd = go.Figure()
+        figd.add_trace(go.Scatter(x=times, y=res['d_mp'], mode='lines+markers', name='To the magnetopause',
+                                  line=dict(color=_REGION_COLORS['Magnetosphere'])))
+        if np.isfinite(res['d_bs']).any():
+            figd.add_trace(go.Scatter(x=times, y=res['d_bs'], mode='lines+markers', name='To the bow shock',
+                                      line=dict(color=_REGION_COLORS['Solar wind'])))
+        figd.add_hline(y=0, line=dict(color='black', width=1))
+        lab_style(figd, height=320, xtitle="Epoch [UTC]", ytitle="Distance [R<sub>E</sub>]")
+        st.plotly_chart(auto_legend(figd, width=1100), width="stretch", config=PLOTLY_CONFIG)
+        st.caption("Shortest distance to each model surface; positive outside the magnetopause, or upstream of the "
+                   "bow shock.")
+    if not res.get('nominal'):
+        _render_omni(res, trange)
+        st.markdown("#### Model Magnetic Field (IGRF and Tsyganenko T96)")
+        _render_t96(datasets, res, probe, up)
+
+
+def _render_omni(res, trange):
+    import pandas as pd
+    import plotly.graph_objects as go
+    from plotly.subplots import make_subplots
+    from plots import lab_style, PLOTLY_CONFIG
+    st.markdown("#### Solar Wind Around the Interval")
+    o = res['omni']
+    t0, t1 = pd.Timestamp(trange[0]), pd.Timestamp(trange[1])
+    panels = [("B [nT]", [('B', '|B|', 'black'), ('Bz_GSM', 'B<sub>z</sub> GSM', '#d62728'),
+                          ('By_GSM', 'B<sub>y</sub> GSM', '#1f77b4')]),
+              ("V [km/s]", [('V', 'V', 'black')]),
+              ("n [cm⁻³]", [('n', 'n', 'black')]),
+              ("P<sub>dyn</sub> [nPa]", [('Pdyn', 'P<sub>dyn</sub>', 'black')]),
+              ("Mach", [('M_A', 'M<sub>A</sub>', 'black'), ('M_ms', 'M<sub>ms</sub>', '#d62728')]),
+              ("SYM-H [nT]", [('SYM_H', 'SYM-H', 'black')])]
+    fig = make_subplots(rows=len(panels), cols=1, shared_xaxes=True, vertical_spacing=0.025)
+    for i, (_, series) in enumerate(panels, start=1):
+        for col, name, colr in series:
+            if col in o:
+                fig.add_trace(go.Scattergl(x=o.index, y=o[col], mode='lines', name=name,
+                                           line=dict(color=colr, width=1.2), showlegend=len(series) > 1), row=i, col=1)
+        fig.add_vrect(x0=t0, x1=t1, fillcolor='#3566d6', opacity=0.25, line_width=0, row=i, col=1)
+    lab_style(fig, height=760)
+    for i, (ytitle, _) in enumerate(panels, start=1):
+        fig.update_yaxes(title_text=ytitle, title_font=dict(size=13), row=i, col=1)
+    fig.update_layout(legend=dict(orientation='h', y=1.01, x=1, xanchor='right', yanchor='bottom'), margin=dict(t=50))
+    fig.update_xaxes(title_text="Epoch [UTC]", row=len(panels), col=1)
+    st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
+    if len(o):
+        st.caption(f"1-min OMNI, {o.index[0]:%d %B %Y %H:%M} to {o.index[-1]:%d %B %Y %H:%M} UTC. The shaded band "
+                   "is the loaded interval.")
+
+
+def _render_t96(datasets, res, probe, up):
+    import pandas as pd
+    import plotly.graph_objects as go
+    from plotly.subplots import make_subplots
+    from plots import lab_style, PLOTLY_CONFIG
+    from physics import T96_VALID
+    times = res['times']
+    if len(times) > 400:
+        times = times[np.linspace(0, len(times) - 1, 400).astype(int)]
+    gsm = res['gsm'].reindex(times, method='nearest', tolerance=pd.Timedelta(seconds=40)).to_numpy()
+    upt = up.reindex(times)
+    try:
+        model = _t96_cached(times.values, gsm, upt['Pdyn'].to_numpy(), upt['SYM_H'].to_numpy(),
+                            upt['By_GSM'].to_numpy(), upt['Bz_GSM'].to_numpy())
+    except ImportError:
+        st.info("The geopack package is not installed, so the model field is not available.")
+        return
+    med = upt.median(numeric_only=True)
+    labels = {'Pdyn': 'P_dyn', 'SYM_H': 'SYM-H', 'By_GSM': 'B_y', 'Bz_GSM': 'B_z'}
+    out = [f"{labels[k]} {med[k]:.3g} (fitted {lo:g} to {hi:g})" for k, (lo, hi) in T96_VALID.items()
+           if np.isfinite(med.get(k, np.nan)) and not (lo <= med[k] <= hi)]
+    reg = _pd_mode(res['region'])
+    if reg != 'Magnetosphere':
+        st.caption(f"The probe is in the {reg.lower()}: T96 describes the field inside the magnetopause only, so the "
+                   "comparison below is not meaningful here.")
+    elif float(np.nanmedian(res['r'])) > 40:
+        st.caption("T96 is fitted to data inside about 40 R_E; at lunar distance it is an extrapolation.")
+    if out:
+        st.warning("Upstream conditions outside the T96 fitting range: " + "; ".join(out) + ".")
+    fgm = next((df for df in datasets.values() if df.attrs.get('instrument') == 'FGM'
+                and {'Bx', 'By', 'Bz'} <= set(df.columns)), None)
+    coord = (fgm.attrs.get('coord') or '').lower() if fgm is not None else 'gsm'
+    if coord not in ('gse', 'gsm'):
+        st.caption(f"FGM is loaded in {coord.upper()}; load it in GSE or GSM to compare with the model.")
+        coord, fgm = 'gsm', None
+    b_mod = model[coord]
+    fig = make_subplots(rows=4, cols=1, shared_xaxes=True, vertical_spacing=0.03)
+    colors = ['#1f77b4', '#2ca02c', '#d62728', 'black']
+    names = ['B<sub>x</sub>', 'B<sub>y</sub>', 'B<sub>z</sub>', '|B|']
+    obs = None
+    if fgm is not None:
+        o = fgm[['Bx', 'By', 'Bz']].resample('30s').mean()
+        obs = o.reindex(o.index.union(times)).interpolate(method='time', limit_area='inside').reindex(times).to_numpy()
+    for i in range(4):
+        m = b_mod[:, i] if i < 3 else np.linalg.norm(b_mod, axis=1)
+        if obs is not None:
+            ob = obs[:, i] if i < 3 else np.linalg.norm(obs, axis=1)
+            fig.add_trace(go.Scatter(x=times, y=ob, mode='lines', name='FGM (30 s means)',
+                                     line=dict(color=colors[i], width=1.6), showlegend=i == 0, legendgroup='obs'),
+                          row=i + 1, col=1)
+        fig.add_trace(go.Scatter(x=times, y=m, mode='lines', name='IGRF + T96',
+                                 line=dict(color=colors[i], width=1.6, dash='dash'), showlegend=i == 0,
+                                 legendgroup='mod'), row=i + 1, col=1)
+    lab_style(fig, height=640)
+    for i in range(4):
+        fig.update_yaxes(title_text=f"{names[i]} {coord.upper()} [nT]" if i < 3 else "|B| [nT]",
+                         title_font=dict(size=13), row=i + 1, col=1)
+    fig.update_layout(legend=dict(orientation='h', y=1.01, x=1, xanchor='right', yanchor='bottom'), margin=dict(t=50))
+    fig.update_xaxes(title_text="Epoch [UTC]", row=4, col=1)
+    st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
+    if obs is not None:
+        d = obs - b_mod
+        st.caption(f"Median ΔB = B_FGM − B_model: x {np.nanmedian(d[:, 0]):.1f}, y {np.nanmedian(d[:, 1]):.1f}, "
+                   f"z {np.nanmedian(d[:, 2]):.1f} nT; |ΔB| {np.nanmedian(np.linalg.norm(d, axis=1)):.1f} nT. "
+                   f"Dipole tilt {np.nanmedian(model['tilt']):.1f}°.")
+    else:
+        st.caption("Load FGM to compare the model with the measured field.")
+    st.caption("IGRF internal field plus the T96 external field (Tsyganenko 1995; Tsyganenko and Stern 1996), driven "
+               "by the OMNI dynamic pressure, B_y and B_z (GSM) and SYM-H in place of Dst, computed with the geopack "
+               "package at the STATE positions (1 min).")
+
+
+@st.cache_data(show_spinner="Computing the T96 model field", ttl=3600, max_entries=8)
+def _t96_cached(times, gsm, pdyn, symh, by, bz):
+    from physics import tsyganenko_t96
+    return tsyganenko_t96(times, gsm, pdyn, symh, by, bz)
+
+
+# ============================================================================
 # Pages and entry point
 # ============================================================================
 
 PAGE_TITLES = {
+    'render_overview': "Event Overview",
     'render_time_series_analysis': "Time Series",
     'render_summary_analysis': "Interval Summary",
     'render_plasma_page': "Plasma Parameters",
+    'render_context_page': "Solar Wind and Region",
     'render_psd_analysis': "Power Spectral Density (PSD)",
     'render_wavelet_analysis': "Wavelet Spectrogram",
     'render_pdf_analysis': "PDF and Moments",
@@ -1730,8 +2687,9 @@ PAGE_TITLES = {
 }
 
 # Form choices to keep while another page is shown (Streamlit drops the state of undrawn widgets)
-_FORM_KEYS = {"probe", "coord", "instruments", "esa_species", "start_date", "end_date", "start_time", "end_time",
-              "plot_res", "perf_telemetry"}
+_FORM_KEYS = {"probe", "coord", "inst_key", "esa_species", "start_date", "end_date", "start_time", "end_time",
+              "start_mode", "plot_res", "perf_telemetry", "orb_plane", "orb_coord", "orb_probes", "orb_start_date",
+              "orb_start_time", "orb_end_date", "orb_end_time"}
 
 
 def _analysis_page(fn):
@@ -1762,8 +2720,10 @@ def main():
     PAGES['load'] = st.Page(render_data_loader, title="Load Data", url_path="load", default=True)
     nav = st.navigation({
         "Data": [PAGES['load']],
-        "Inspect": [page('ts', render_time_series_analysis, 'time-series'),
-                    page('summary', render_summary_analysis, 'summary')],
+        "Inspect": [page('overview', render_overview, 'overview'),
+                    page('ts', render_time_series_analysis, 'time-series'),
+                    page('summary', render_summary_analysis, 'summary'),
+                    page('context', render_context_page, 'solar-wind')],
         "Plasma": [page('plasma', render_plasma_page, 'plasma')],
         "Spectra": [page('psd', render_psd_analysis, 'psd'), page('wavelet', render_wavelet_analysis, 'wavelet')],
         "Statistics": [page('pdf', render_pdf_analysis, 'pdf'), page('sf', render_sf_analysis, 'structure-functions'),

@@ -11,6 +11,7 @@ dependencies = [
     "scipy>=1.17",
     "plotly>=6.5",
     "pyspedas>=2.3",
+    "geopack>=1.0.12",
 ]
 
 [tool.uv]

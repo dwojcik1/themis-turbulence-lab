@@ -11,6 +11,7 @@ Streamlit sessions do not see each other's variables.
 """
 
 import os
+import re
 from dataclasses import dataclass, field
 from datetime import date
 
@@ -231,3 +232,241 @@ def load(inst: str, rate: str, probe: str, trange, coord: str = 'gse', species: 
             df.attrs['coord'] = coord.upper()
         df.attrs.update(instrument=spec.short, rate=rate, probe=p, level='L2' if inst != 'state' else 'L1')
     return out
+
+
+def cached_days(inst: str, probe: str, start, end) -> tuple:
+    """(days the interval touches, how many of those daily files are already in the local cache)."""
+    import glob
+    level = 'l1' if inst == 'state' else 'l2'
+    p = probe.lower()
+    root = os.environ['SPEDAS_DATA_DIR']
+    days = pd.date_range(pd.Timestamp(start).normalize(), pd.Timestamp(end) - pd.Timedelta(microseconds=1), freq='D')
+    if not len(days):
+        days = pd.DatetimeIndex([pd.Timestamp(start).normalize()])
+    have = sum(bool(glob.glob(os.path.join(root, 'themis', f"th{p}", level, inst, f"{d:%Y}",
+                                           f"th{p}_{level}_{inst}_{d:%Y%m%d}*.cdf"))) for d in days)
+    return len(days), have
+
+
+# ---------------------------------------------------------------------------
+# Data coverage of one day: survey, fast survey and burst segments
+# ---------------------------------------------------------------------------
+
+# Fast survey and burst intervals are read from the data themselves.
+_COVERAGE_VARS = {
+    'fgm': lambda p, r: f"th{p}_{r}_btotal",
+    'scm': lambda p, r: f"th{p}_{r}_btotal",
+    'efi': lambda p, r: f"th{p}_{r}_dot0_gse",
+    'esa': lambda p, r: f"th{p}_pei{r}_density",
+}
+BURST_RATES = {'fgm': ('fgh',), 'scm': ('scp', 'scw'), 'efi': ('efp', 'efw'), 'esa': ('b',)}
+
+
+def _segments(t_ns: np.ndarray, min_gap_s: float = 10.0) -> list:
+    """Contiguous stretches of a sorted time axis, split where a step exceeds 3 cadences."""
+    if len(t_ns) < 2:
+        return []
+    d = np.diff(t_ns)
+    dt = float(np.median(d[d > 0])) if (d > 0).any() else 1e9
+    cut = np.nonzero(d > max(3 * dt, min_gap_s * 1e9))[0]
+    starts = np.r_[0, cut + 1]
+    ends = np.r_[cut, len(t_ns) - 1]
+    return [(pd.Timestamp(t_ns[a]), pd.Timestamp(t_ns[b]) + pd.Timedelta(nanoseconds=int(dt)))
+            for a, b in zip(starts, ends) if b > a]
+
+
+def day_coverage(inst: str, probe: str, day: str) -> dict:
+    """{rate: [(start, end), ...]} for every data rate of an instrument on one UTC day.
+
+    Reads the same daily file the loader reads, so checking a day also fills the cache.
+    """
+    import logging
+    from pyspedas.projects import themis
+    logging.getLogger().setLevel(logging.WARNING)
+    if inst not in _COVERAGE_VARS:
+        return {}
+    p = probe.lower()
+    d0 = pd.Timestamp(day)
+    tr = [str(d0), str(d0 + pd.Timedelta(days=1))]
+    names = {r: _COVERAGE_VARS[inst](p, r) for r in INSTRUMENTS[inst].rates}
+    fn = {'fgm': themis.fgm, 'scm': themis.scm, 'efi': themis.efi, 'esa': themis.esa}[inst]
+    data = fn(level='l2', probe=p, trange=tr, varnames=list(names.values()), notplot=True) or {}
+    out = {}
+    for r, name in names.items():
+        if name not in data:
+            continue
+        t = np.unique(_epoch(data[name]['x']))
+        t = t[(t >= d0.value) & (t < (d0 + pd.Timedelta(days=1)).value)]
+        segs = _segments(t)
+        if segs:
+            out[r] = segs
+    return out
+
+
+# ---------------------------------------------------------------------------
+# OMNI solar wind (CDAWeb), for the region and the model field
+# ---------------------------------------------------------------------------
+
+CDAWEB_REST = "https://cdaweb.gsfc.nasa.gov/WS/cdasr/1/dataviews/sp_phys/datasets"
+# 1-min OMNI, time-shifted to the bow shock nose (King and Papitashvili 2005)
+OMNI_VARS = {
+    'F': 'B', 'BX_GSE': 'Bx', 'BY_GSM': 'By_GSM', 'BZ_GSM': 'Bz_GSM', 'flow_speed': 'V',
+    'Vx': 'Vx', 'Vy': 'Vy', 'Vz': 'Vz', 'proton_density': 'n', 'T': 'T', 'Pressure': 'Pdyn',
+    'Beta': 'beta', 'Mach_num': 'M_A', 'Mgs_mach_num': 'M_ms', 'BSN_x': 'BSN_x', 'BSN_y': 'BSN_y',
+    'BSN_z': 'BSN_z', 'SYM_H': 'SYM_H',
+}
+OMNI_DIR = os.path.join(APP_DIR, '.cache', 'omni')
+
+
+def _omni_day(day: pd.Timestamp):
+    """One UTC day of 1-min OMNI from the CDAWeb REST service, fill values as NaN; None if not published."""
+    import tempfile
+    import cdflib
+    import requests
+    t0 = day.strftime('%Y%m%dT000000Z')
+    t1 = (day + pd.Timedelta(days=1)).strftime('%Y%m%dT000000Z')
+    url = f"{CDAWEB_REST}/OMNI_HRO_1MIN/data/{t0},{t1}/{','.join(OMNI_VARS)}"
+    r = requests.get(url, params={'format': 'cdf'}, headers={'Accept': 'application/json'}, timeout=60)
+    if r.status_code == 404:          # CDAWeb answers 404 for a range with no data
+        return None
+    r.raise_for_status()
+    files = [f['Name'] for f in r.json().get('FileDescription', []) if f.get('Name')]
+    if not files:
+        return None
+    with tempfile.NamedTemporaryFile(suffix='.cdf', delete=False) as tmp:
+        resp = requests.get(files[0], timeout=120)
+        resp.raise_for_status()
+        tmp.write(resp.content)
+        path = tmp.name
+    try:
+        cdf = cdflib.CDF(path)
+        zvars = set(cdf.cdf_info().zVariables)
+        times = cdflib.cdfepoch.to_datetime(cdf.varget('Epoch'))
+        cols = {}
+        for var, name in OMNI_VARS.items():
+            if var not in zvars:
+                continue
+            v = np.asarray(cdf.varget(var), dtype=np.float64)
+            fill = cdf.varattsget(var).get('FILLVAL')
+            if fill is not None:
+                v[np.isclose(v, float(np.asarray(fill).ravel()[0]))] = np.nan
+            v[np.abs(v) >= 9.99e4] = np.nan           # fill values are runs of 9s
+            cols[name] = v
+    finally:
+        os.unlink(path)
+    df = pd.DataFrame(cols, index=pd.DatetimeIndex(times, name='time'))
+    for name in ('B', 'Bx', 'By_GSM', 'Bz_GSM', 'BSN_x', 'BSN_y', 'BSN_z'):
+        if name in df:
+            df.loc[df[name].abs() >= 9999, name] = np.nan
+    for name, bad in (('n', 999), ('Pdyn', 99), ('M_A', 999), ('M_ms', 99), ('V', 9999), ('T', 9.99e6)):
+        if name in df:
+            df.loc[df[name] >= bad, name] = np.nan
+    return df
+
+
+def load_omni(start, end) -> pd.DataFrame:
+    """1-min OMNI for [start, end]. Whole days are cached on disk; days in the last
+    60 days are fetched again after 12 hours, since OMNI fills in late."""
+    import time
+    os.makedirs(OMNI_DIR, exist_ok=True)
+    start, end = pd.Timestamp(start), pd.Timestamp(end)
+    frames = []
+    day = start.normalize()
+    while day <= end:
+        path = os.path.join(OMNI_DIR, f"omni_1min_{day:%Y%m%d}.pkl")
+        recent = (pd.Timestamp.utcnow().tz_localize(None) - day).days < 60
+        if os.path.exists(path) and (not recent or time.time() - os.path.getmtime(path) < 12 * 3600):
+            df = pd.read_pickle(path)
+        else:
+            df = _omni_day(day)
+            if df is not None:
+                df.to_pickle(path)
+        if df is not None:
+            frames.append(df)
+        day += pd.Timedelta(days=1)
+    if not frames:
+        return pd.DataFrame({c: pd.Series(dtype='float64') for c in OMNI_VARS.values()},
+                            index=pd.DatetimeIndex([], name='time'))
+    df = pd.concat(frames).sort_index()
+    df = df[~df.index.duplicated()]
+    return df.loc[start:end]
+
+
+# ---------------------------------------------------------------------------
+# Uploaded CDF files
+# ---------------------------------------------------------------------------
+
+def _cdf_times(cdf, tvar: str, names: list):
+    """A time axis as a DatetimeIndex. THEMIS files keep the real times in a Unix-seconds
+    variable (thd_fgl_time) next to an empty EPOCH16 placeholder (thd_fgl_epoch16)."""
+    import cdflib
+    candidates = [tvar] + [re.sub(r'epoch(16)?$', 'time', tvar)]
+    for name in candidates:
+        if name not in names:
+            continue
+        vals = np.asarray(cdf.varget(name))
+        if vals.size == 0:
+            continue
+        if cdf.varinq(name).Data_Type_Description in ('CDF_EPOCH', 'CDF_EPOCH16', 'CDF_TIME_TT2000'):
+            return pd.DatetimeIndex(cdflib.cdfepoch.to_datetime(vals), name='time')
+        return pd.DatetimeIndex(pd.to_datetime(vals.astype(np.float64), unit='s'), name='time')
+    return None
+
+
+def read_cdf(raw: bytes) -> dict:
+    """Time series of a CDF file as {variable: DataFrame}: every variable with one value
+    or a 3- or 4-component vector per time, on its own time axis (DEPEND_0)."""
+    import tempfile
+    import cdflib
+    with tempfile.NamedTemporaryFile(suffix='.cdf', delete=False) as tmp:
+        tmp.write(raw)
+        path = tmp.name
+    try:
+        cdf = cdflib.CDF(path)
+        info = cdf.cdf_info()
+        names = list(info.zVariables) + list(info.rVariables)
+        groups = {}
+        for v in names:
+            d = cdf.varattsget(v).get('DEPEND_0')
+            if isinstance(d, str) and d in names and d != v:
+                groups.setdefault(d, []).append(v)
+        if not groups:
+            raise ValueError("no variable in the file names a time axis (DEPEND_0)")
+        out = {}
+        for tvar, members in groups.items():
+            times = _cdf_times(cdf, tvar, names)
+            if times is None or len(times) < 3:
+                continue
+            for v in members:
+                try:
+                    arr = np.asarray(cdf.varget(v))
+                except Exception:
+                    continue
+                if arr.dtype.kind not in 'fiu' or arr.ndim not in (1, 2) or len(arr) != len(times):
+                    continue
+                arr = arr.astype(np.float64)
+                atts = cdf.varattsget(v)
+                fill = atts.get('FILLVAL')
+                if fill is not None:
+                    arr[np.isclose(arr, float(np.asarray(fill).ravel()[0]))] = np.nan
+                arr[np.abs(arr) > 1e30] = np.nan
+                unit = str(atts.get('UNITS', '') or '').strip()
+                if arr.ndim == 1:
+                    df = pd.DataFrame({v: arr}, index=times)
+                    df.attrs.update(kind='scalar', label=v, unit=unit)
+                elif arr.shape[1] in (3, 4):
+                    df = pd.DataFrame(arr, columns=['X', 'Y', 'Z', 'T'][:arr.shape[1]], index=times)
+                    if 'T' not in df:
+                        df['T'] = np.sqrt((arr ** 2).sum(axis=1))
+                    df.attrs.update(kind='vector', label=v, unit=unit)
+                else:
+                    continue
+                df = df[~df.index.duplicated()].sort_index()
+                if np.isfinite(df.to_numpy()).any():
+                    df.attrs.update(instrument='CDF', rate='', probe='', level='', coord='')
+                    out[v] = df
+        if not out:
+            raise ValueError("no time series with one value or a 3- or 4-component vector per time")
+        return out
+    finally:
+        os.unlink(path)

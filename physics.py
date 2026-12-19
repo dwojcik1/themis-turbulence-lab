@@ -1302,3 +1302,180 @@ def name_range(alpha: float, lo: float, hi: float, position: int, count: int,
     top = sorted(range(4), key=lambda i: -share[i])[:2]
     a, b = sorted(top)
     return f"{zones[a].replace(' range', '')} to {zones[b].replace(' range', '').lower()}"
+    return f"{zones[a].replace(' range', '')} to {zones[b].replace(' range', '').lower()}"
+
+
+# =============================================================================
+# MAGNETOPAUSE AND BOW SHOCK MODELS, REGION
+# =============================================================================
+
+R_E_KM = 6371.2
+
+
+def shue_magnetopause(theta: np.ndarray, pdyn: float, bz: float) -> np.ndarray:
+    """Magnetopause distance (R_E) at angle theta (rad) from the Sun-Earth line (Shue et al. 1998).
+
+    r = r0 (2 / (1 + cos θ))^α,
+    r0 = (10.22 + 1.29 tanh(0.184 (Bz + 8.14))) Dp^(−1/6.6),
+    α  = (0.58 − 0.007 Bz)(1 + 0.024 ln Dp),
+    with Bz (GSM, nT) and Dp (nPa) of the upstream solar wind. θ is measured in GSM.
+    """
+    r0 = (10.22 + 1.29 * np.tanh(0.184 * (bz + 8.14))) * pdyn ** (-1 / 6.6)
+    alpha = (0.58 - 0.007 * bz) * (1 + 0.024 * np.log(pdyn))
+    return r0 * (2.0 / (1.0 + np.cos(theta))) ** alpha
+
+
+# Fairfield (1971) average bow shock in the aberrated GSE x-y plane, as in SPEDAS bshock_2:
+# y² + A x y + B x² + C y + D x + E = 0, nose at 14.33 R_E
+_FAIRFIELD_BS = dict(A=0.2164, B=-0.0986, C=-4.26, D=44.916, E=-623.77)
+FAIRFIELD_BS_NOSE = 14.33
+
+
+def fairfield_bow_shock(phi: np.ndarray, nose: Optional[float] = None) -> np.ndarray:
+    """Bow shock distance (R_E) along the direction phi (rad, from +X GSE towards +Y).
+
+    The Fairfield (1971) surface, scaled self-similarly so that its nose sits at `nose`
+    (for example the OMNI bow shock nose, from Farris and Russell 1994). NaN where the
+    direction does not meet the surface (far downstream).
+    """
+    k = _FAIRFIELD_BS
+    c, s = np.cos(phi), np.sin(phi)
+    a = s ** 2 + k['A'] * s * c + k['B'] * c ** 2
+    b = k['C'] * s + k['D'] * c
+    disc = b ** 2 - 4 * a * k['E']
+    with np.errstate(invalid='ignore', divide='ignore'):
+        r1 = (-b + np.sqrt(disc)) / (2 * a)
+        r2 = (-b - np.sqrt(disc)) / (2 * a)
+    r = np.where((r1 > 0) & ((r1 < r2) | (r2 <= 0)), r1, r2)
+    r = np.where((r > 0) & (disc >= 0), r, np.nan)
+    scale = 1.0 if nose is None else np.where(np.isfinite(nose), np.asarray(nose, dtype=float) / FAIRFIELD_BS_NOSE, 1.0)
+    return r * scale
+
+
+def classify_region(pos_gse: np.ndarray, pos_gsm: np.ndarray, pdyn: np.ndarray, bz: np.ndarray,
+                    bs_nose: np.ndarray, mp_margin: float = 1.0, bs_margin: float = 1.5) -> Dict[str, np.ndarray]:
+    """Region of each position from the model boundaries.
+
+    pos_gse, pos_gsm: (N, 3) in R_E. pdyn, bz, bs_nose: upstream conditions at the same times.
+    The bow shock is treated as cylindrically symmetric about the aberrated x-axis of the
+    Fairfield model: the y of the model plane is ±√(y² + z²) with the sign of y.
+    mp_margin, bs_margin: R_E within which a position counts as near a boundary, about the
+    scatter of the models (Shue et al. 1998; Chao et al. 2002 quote 1.6 R_E for the shock).
+    """
+    r_gsm = np.linalg.norm(pos_gsm, axis=1)
+    theta = np.arccos(np.clip(pos_gsm[:, 0] / r_gsm, -1, 1))
+    r_mp = shue_magnetopause(theta, pdyn, bz)
+    x, y, z = pos_gse.T
+    rho = np.sign(np.where(y == 0, 1, y)) * np.hypot(y, z)
+    r_gse = np.hypot(x, rho)
+    phi = np.arctan2(rho, x)
+    r_bs = fairfield_bow_shock(phi, bs_nose)
+    # Inside or outside from the boundary distance in the position's own direction; the
+    # distance itself is the shortest one to the boundary curve, which stays meaningful
+    # on the flanks and in the tail
+    out_mp = r_gsm > r_mp
+    out_bs = r_gse > r_bs
+    th = np.linspace(0, np.radians(175), 400)
+    rho_gsm = np.hypot(pos_gsm[:, 1], pos_gsm[:, 2])
+    d_mp = np.full(len(r_gsm), np.nan)
+    for i in range(len(r_gsm)):
+        rm = shue_magnetopause(th, pdyn[i], bz[i])
+        dmin = np.nanmin(np.hypot(rm * np.cos(th) - pos_gsm[i, 0], rm * np.sin(th) - rho_gsm[i]))
+        d_mp[i] = dmin if out_mp[i] else -dmin
+    ph = np.linspace(-np.radians(175), np.radians(175), 700)
+    d_bs = np.full(len(r_gsm), np.nan)
+    nose_arr = np.broadcast_to(np.asarray(bs_nose, dtype=float), r_gsm.shape)
+    for i in range(len(r_gsm)):
+        rb = fairfield_bow_shock(ph, nose_arr[i])
+        if np.isnan(r_bs[i]) and np.isnan(rb).all():
+            continue
+        dmin = np.nanmin(np.hypot(rb * np.cos(ph) - x[i], rb * np.sin(ph) - rho[i]))
+        d_bs[i] = dmin if out_bs[i] else -dmin
+    d_mp = np.where(np.isnan(r_mp), np.nan, d_mp)
+    region = np.full(len(r_gsm), 'Magnetosheath', dtype=object)
+    region[d_mp < 0] = 'Magnetosphere'
+    region[(d_mp >= 0) & out_bs] = 'Solar wind'
+    region[np.isnan(r_mp) | (np.isnan(r_bs) & (d_mp >= 0))] = 'Unknown'
+    near = np.where(np.abs(d_mp) < mp_margin, 'magnetopause',
+                    np.where(np.abs(d_bs) < bs_margin, 'bow shock', ''))
+    return {'region': region, 'near': near, 'r_mp': r_mp, 'r_bs': r_bs, 'd_mp': d_mp, 'd_bs': d_bs,
+            'r': r_gsm}
+
+
+_IGRF_DIR = __import__('os').path.join(__import__('os').path.dirname(__file__), 'assets', 'igrf')
+
+
+def _geopack():
+    """The geopack and t96 modules, with IGRF-14 read from assets/igrf.
+
+    On import, geopack creates a folder inside its own installed package and downloads the IGRF
+    coefficients from NOAA. Both fail on a read-only host (Streamlit Cloud), so its module is
+    loaded here from source with the bundled coefficients and without the download.
+    """
+    import sys
+    import types
+    key = 'geopack.geopack'
+    mod = sys.modules.get(key)
+    if mod is not None and getattr(mod, '_IGRF_DIR', None) == _IGRF_DIR:
+        from geopack import t96
+        return mod, t96
+    import importlib.util
+    import geopack as pkg
+    from geopack import t96
+    spec = importlib.util.find_spec(key)
+    src = open(spec.origin, encoding='utf-8').read()
+    edits = {"local_dir = os.path.join(os.path.dirname(__file__), 'igrf_coeffs')": "local_dir = _IGRF_DIR",
+             "    update_igrf(local_dir)\n": "    pass\n"}
+    for old, new in edits.items():
+        if src.count(old) != 1:
+            raise ImportError("unexpected geopack version: cannot point it at the bundled IGRF coefficients")
+        src = src.replace(old, new)
+    mod = types.ModuleType(key)
+    mod.__file__, mod.__package__, mod._IGRF_DIR = spec.origin, 'geopack', _IGRF_DIR
+    sys.modules[key] = mod
+    try:
+        exec(compile(src, spec.origin, 'exec'), mod.__dict__)
+    except Exception:
+        sys.modules.pop(key, None)
+        raise
+    pkg.geopack = mod
+    return mod, t96
+
+
+T96_VALID = {'Pdyn': (0.5, 10.0), 'SYM_H': (-100.0, 20.0), 'By_GSM': (-10.0, 10.0), 'Bz_GSM': (-10.0, 10.0)}
+
+
+def tsyganenko_t96(times: np.ndarray, pos_gsm: np.ndarray, pdyn: np.ndarray, dst: np.ndarray,
+                   by: np.ndarray, bz: np.ndarray, external: bool = True) -> Dict[str, np.ndarray]:
+    """IGRF plus T96 (Tsyganenko 1995, 1996) field at positions in GSM (R_E), in nT.
+
+    times: datetime64 array; pdyn (nPa), dst (nT; SYM-H is the usual 1-min proxy),
+    by, bz (GSM, nT) of the upstream solar wind at the same times. external=False gives
+    IGRF alone. Returns GSM and GSE components and the dipole tilt (deg). T96 is fitted
+    for Pdyn 0.5 to 10 nPa, Dst −100 to +20 nT and |By|, |Bz| ≤ 10 nT.
+    """
+    geopack, t96 = _geopack()
+    t_unix =np.asarray(times, dtype='datetime64[ns]').astype(np.int64) / 1e9
+    n = len(t_unix)
+    b_gsm = np.full((n, 3), np.nan)
+    b_gse = np.full((n, 3), np.nan)
+    tilt = np.full(n, np.nan)
+    last_t = None
+    for i in range(n):
+        x, y, z = pos_gsm[i]
+        if not np.all(np.isfinite(pos_gsm[i])):
+            continue
+        if last_t is None or abs(t_unix[i] - last_t) >= 60:  # the tilt changes slowly
+            ps = geopack.recalc(t_unix[i])
+            last_t = t_unix[i]
+        bx, by_, bz_ = geopack.igrf_gsm(x, y, z)
+        if external:
+            par = [pdyn[i], dst[i], by[i], bz[i], 0, 0, 0, 0, 0, 0]
+            if not np.all(np.isfinite(par[:4])):
+                continue
+            ex, ey, ez = t96.t96(par, ps, x, y, z)
+            bx, by_, bz_ = bx + ex, by_ + ey, bz_ + ez
+        b_gsm[i] = (bx, by_, bz_)
+        b_gse[i] = geopack.gsmgse(bx, by_, bz_, 1)
+        tilt[i] = np.degrees(ps)
+    return {'gsm': b_gsm, 'gse': b_gse, 'tilt': tilt}

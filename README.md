@@ -10,7 +10,10 @@ A light companion to the [MMS Turbulence Lab](https://mms-turbulence-lab.streaml
 
 - Level 2 data of one probe (THEMIS A–E) at a time, downloaded by PySPEDAS from the THEMIS data server at UC Berkeley and kept in a local file cache.
 - **Instruments:** FGM (spin fit, 4 Hz, 128 Hz burst), SCM (8 Hz, 128 Hz, 8192 Hz), EFI (spin fit, 8 Hz, 128 Hz, 8192 Hz), ESA ion and electron moments and energy spectra (reduced, full, burst) and STATE positions, in GSE, GSM or DSL.
-- Several instruments in one request; step to the window just before or after from the sidebar.
+- Several products in one request through a load list; step to the window just before or after from the sidebar.
+- **Data availability:** for the chosen day, when each data rate has data, with every fast-survey and burst stretch listed; picking one fills in the time range and data rate.
+- **Plot orbits** of any of the five probes from the STATE positions, and **upload a CDF file** of your own to analyse its time series.
+- **Mission Info** on THEMIS and ARTEMIS in the sidebar.
 - Two example intervals: the 26 February 2008 substorm onset on THEMIS D (Angelopoulos et al. 2008) and solar wind upstream of the Moon on ARTEMIS P2.
 - **Shareable links:** the address holds the probe, products, coordinates, interval and page, so a copied link or a reload reopens the same view.
 
@@ -18,9 +21,11 @@ A light companion to the [MMS Turbulence Lab](https://mms-turbulence-lab.streaml
 
 | Group | Page | What it does |
 | --- | --- | --- |
-| Data | Load Data | Probe, instruments, data rates, coordinates and time window |
-| Inspect | Time Series | All datasets stacked on one time axis (min/max envelope so spikes survive), ESA energy spectrograms |
+| Data | Load Data | Load THEMIS data, plot orbits or upload a CDF file |
+| Inspect | Event Overview | Field, density, velocities, temperature and ion and electron spectrograms of any probe, survey or fast survey |
+| | Time Series | All datasets stacked on one time axis (min/max envelope so spikes survive), ESA energy spectrograms |
 | | Interval Summary | Coverage and gaps, mean field, fluctuation amplitude, variance ratios, correlation time, stationarity, statistics of every variable |
+| | Solar Wind and Region | Region from the Shue et al. (1998) magnetopause and Fairfield (1971) bow shock driven by 1-min OMNI, the upstream solar wind, and the measured field against IGRF + T96 |
 | Plasma | Plasma Parameters | β, Alfvén speed and Mach number, characteristic frequencies, inertial lengths and gyroradii and their Taylor-shifted frequencies, from FGM and ESA |
 | Spectra | PSD | Welch spectrum of a variable or of the trace, split into power-law ranges (automatic by BIC, manual or from a target index) and named against the plasma scales; variance anisotropy, compressibility and θ_BV |
 | | Wavelet Spectrogram | Morlet wavelet power in PSD units with the cone of influence and f_ci, f_LH, f_ce |
@@ -56,8 +61,9 @@ The first load of a session imports PySPEDAS (about 10 s); the first load of a d
 | File | Purpose |
 | --- | --- |
 | `streamlit_app.py` | Streamlit app: data form, sidebar, analysis pages, shareable links |
-| `themis_data.py` | Instrument catalogue and PySPEDAS loader (notplot mode, so sessions do not share tplot variables) |
-| `physics.py` | PSD, spectral ranges, wavelets, statistics, structure functions, cascade rate, anisotropy, PVI, plasma parameters (from the MMS Turbulence Lab) |
+| `themis_data.py` | Instrument catalogue and PySPEDAS loader (notplot mode, so sessions do not share tplot variables), data availability, OMNI, CDF upload |
+| `physics.py` | PSD, spectral ranges, wavelets, statistics, structure functions, cascade rate, anisotropy, PVI, plasma parameters, boundary models and T96 (from the MMS Turbulence Lab) |
+| `mission_svg.py` | Diagrams for the mission dialog |
 | `plots.py` | Plotly figures (from the MMS Turbulence Lab) |
 | `styles.py` | Theme |
 
