@@ -1,11 +1,16 @@
 [project]
-name = "blank-app-template"
+name = "themis-turbulence-lab"
 version = "0.1.0"
-description = "A simple Streamlit app template."
+description = "THEMIS Turbulence Lab: turbulence diagnostics for THEMIS and ARTEMIS data in the browser."
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
-    "streamlit>=1.61.1",
+    "streamlit>=1.68.0",
+    "numpy>=2.3",
+    "pandas>=2.3,<3",
+    "scipy>=1.17",
+    "plotly>=6.5",
+    "pyspedas>=2.3",
 ]
 
 [tool.uv]

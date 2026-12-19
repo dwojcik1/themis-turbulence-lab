@@ -1,0 +1,20 @@
+[theme]
+base = "dark"
+primaryColor = "#3566d6"
+backgroundColor = "#141415"
+secondaryBackgroundColor = "#19191b"
+textColor = "#ededed"
+
+[server]
+maxUploadSize = 800
+maxMessageSize = 800
+enableStaticServing = true
+
+[global]
+disableWidgetStateDuplicationWarning = true
+
+[browser]
+gatherUsageStats = true
+
+[client]
+toolbarMode = "minimal"
