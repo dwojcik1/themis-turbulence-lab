@@ -1,6 +1,6 @@
 # THEMIS Turbulence Lab
 
-Load field and plasma data from NASA's THEMIS mission and its two ARTEMIS probes in lunar orbit, and study an interval in the browser: plasma parameters, power and wavelet spectra with spectral ranges classified by plasma scale, PDFs, turbulence intensity, structure functions, scale-dependent kurtosis, the energy cascade rate and PVI.
+Load field and plasma data from NASA's THEMIS mission and its two ARTEMIS probes in lunar orbit, and study an interval in the browser: plasma parameters, power and wavelet spectra with spectral ranges classified by plasma scale, PDFs, turbulence intensity, structure functions, scale-dependent kurtosis, phase coherence, the energy cascade rate and PVI.
 
 A light companion to the [MMS Turbulence Lab](https://mms-turbulence-lab.streamlit.app): the same analysis methods, with THEMIS data read through [PySPEDAS](https://github.com/spedas/pyspedas).
 
@@ -31,6 +31,7 @@ A light companion to the [MMS Turbulence Lab](https://mms-turbulence-lab.streaml
 | | Wavelet Spectrogram | Morlet wavelet power in PSD units with the cone of influence and f_ci, f_LH, f_ce |
 | Statistics | PDF and Moments | Histograms and kernel density estimates of values or increments, moments with uncertainties, turbulence intensity (Fuchs et al. 2022) |
 | | Structure Functions | S_p(τ) up to order 6, scale-dependent kurtosis, scaling exponents ζ_p with extended self-similarity, K41 and She–Lévêque |
+| | Phase Coherence | Phase coherence index against scale (Hada et al. 2003; Koga et al. 2007) from random-phase and equal-phase copies of the signal, with the 95 % range of random phases, next to the increment kurtosis |
 | | Energy Cascade Rate | Politano–Pouquet third-order law from ESA ion moments and FGM |
 | | PVI | Partial variance of increments, with the strongest events listed |
 
@@ -62,7 +63,7 @@ The first load of a session imports PySPEDAS (about 10 s); the first load of a d
 | --- | --- |
 | `streamlit_app.py` | Streamlit app: data form, sidebar, analysis pages, shareable links |
 | `themis_data.py` | Instrument catalogue and PySPEDAS loader (notplot mode, so sessions do not share tplot variables), data availability, OMNI, CDF upload |
-| `physics.py` | PSD, spectral ranges, wavelets, statistics, structure functions, cascade rate, anisotropy, PVI, plasma parameters, boundary models and T96 (from the MMS Turbulence Lab) |
+| `physics.py` | PSD, spectral ranges, wavelets, statistics, structure functions, phase coherence, cascade rate, anisotropy, PVI, plasma parameters, boundary models and T96 (from the MMS Turbulence Lab) |
 | `mission_svg.py` | Diagrams for the mission dialog |
 | `plots.py` | Plotly figures (from the MMS Turbulence Lab) |
 | `styles.py` | Theme |

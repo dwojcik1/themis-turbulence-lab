@@ -89,8 +89,12 @@ def _subsample_df(df, target_pts: int):
 
 
 def _show(fig, key: str, config=None):
+    """Draw a figure; its PNG download is named after the key."""
     from plots import PLOTLY_CONFIG
-    st.plotly_chart(fig, width="stretch", config=config or PLOTLY_CONFIG, key=f"fig_{key}")
+    config = config or PLOTLY_CONFIG
+    stem = "".join(ch if ch.isalnum() else "_" for ch in key.lower()).strip("_")
+    png = dict(config['toImageButtonOptions'], filename=f"themis_{stem}")
+    st.plotly_chart(fig, width="stretch", config=dict(config, toImageButtonOptions=png), key=f"fig_{key}")
 
 
 def _period(df) -> str:
@@ -427,7 +431,7 @@ APP_LEDE = (
     "Load field and plasma data from NASA's THEMIS mission and its two ARTEMIS probes in lunar orbit, "
     "then study an interval in one place: plasma parameters, power and wavelet spectra with spectral "
     "ranges classified by plasma scale, PDFs, turbulence intensity, structure functions, scale-dependent "
-    "kurtosis, the energy cascade rate and PVI. Data are read with PySPEDAS from the THEMIS data server "
+    "kurtosis, phase coherence, the energy cascade rate and PVI. Data are read with PySPEDAS from the THEMIS data server "
     "at UC Berkeley."
 )
 
@@ -748,7 +752,7 @@ def _orbit_tracks(probes: tuple, trange: tuple, coord: str) -> dict:
 def render_orbit_form():
     """Orbit projections of the probes from the STATE position."""
     import plotly.graph_objects as go
-    from plots import lab_style, auto_legend, PLOTLY_CONFIG
+    from plots import lab_style, auto_legend
     from physics import shue_magnetopause, fairfield_bow_shock
     from datetime import date, time as dtime
     _step(1, "Projection")
@@ -815,7 +819,7 @@ def render_orbit_form():
     xr = [span, -span] if h == 0 else [-span, span]
     fig.update_xaxes(range=xr, scaleanchor='y', scaleratio=1, constrain='domain')
     fig.update_yaxes(range=[-span, span], constrain='domain')
-    st.plotly_chart(auto_legend(fig, width=900), width="stretch", config=PLOTLY_CONFIG)
+    _show(auto_legend(fig, width=900), "orbits")
     for e in errors:
         st.warning(f"Not loaded: {e}")
     st.caption("STATE positions, 1 min. Dots mark the end of each track. X points to the Sun, which is on the left "
@@ -846,9 +850,7 @@ def render_upload_form():
         return
     _step(2, "Variables")
     names = list(found)
-    vectors = [n for n in names if found[n].attrs.get('kind') == 'vector']
-    default = (vectors or names)[:3]
-    picked = st.multiselect("Variables", names, default=default, key=f"up_vars_{up.file_id}",
+    picked = st.multiselect("Variables", names, key=f"up_vars_{up.file_id}", placeholder="Choose the variables to open",
                             format_func=lambda n: f"{n}  ({'vector' if found[n].attrs.get('kind') == 'vector' else 'scalar'}"
                                                   f", {len(found[n]):,} samples)")
     st.caption(f"{len(names)} time series in {up.name}")
@@ -1069,14 +1071,11 @@ def _dataset_line(key, df, info) -> str:
     rate_txt = rate_label(inst_key, rate).split(',')[0].lower() if inst_key in INSTRUMENTS else rate
     dt = _cadence(df)
     cadence = f"{1 / dt:.4g} samples/s" if dt and dt <= 1 else f"one sample every {dt:.3g} s"
+    if df.attrs.get('tables', 1) > 1:
+        cadence += (f", {df.attrs['tables']} energy tables in this interval, interpolated onto the most common one")
     if instr == 'CDF':
         return f"{key} from {info.get('file', 'the uploaded file')}, {cadence}, {len(df):,} samples"
     return f"TH{probe} {instr} {rate_txt}, level {df.attrs.get('level', 'L2')}, {cadence}, {len(df):,} samples"
-
-
-def _data_sentence(key, df, info) -> str:
-    coord = (df.attrs.get('coord') or '') if df.attrs.get('kind') == 'vector' else ''
-    return f"{_dataset_line(key, df, info)}{f' ({coord})' if coord else ''}, {_period(df)}"
 
 
 def _valid(datasets: dict) -> dict:
@@ -1969,7 +1968,7 @@ def render_sf_analysis(datasets: dict, info: dict, subsample_pts: int):
         unit_p = (unit if unit.isalpha() else f"({unit})") + "<sup>p</sup>"
         lab_style(fig, height=460, xtitle="Lag τ [s]", ytitle=f"S<sub>p</sub>(τ) [{unit_p}]" if unit else "S<sub>p</sub>(τ)",
                   logx=True, logy=True, title="Structure functions")
-        _show(auto_legend(fig, width=600), "sf")
+        _show(auto_legend(fig, width=400), "sf")
     with right:
         fig = go.Figure()
         if col == "Vector" and sf['K_comp'].shape[1] > 1:
@@ -1983,7 +1982,7 @@ def render_sf_analysis(datasets: dict, info: dict, subsample_pts: int):
         lab_style(fig, height=460, xtitle="Lag τ [s]", ytitle="Kurtosis K(τ)", logx=True, logy=True,
                   title="Scale-dependent kurtosis")
         fig.update_yaxes(dtick=None)
-        _show(auto_legend(fig, width=600), "kurtosis")
+        _show(auto_legend(fig, width=400), "kurtosis")
 
     st.markdown("#### Scaling Exponents ζ<sub>p</sub>", unsafe_allow_html=True)
     lo_d, hi_d = float(np.log10(tau[0])), float(np.log10(tau[-1]))
@@ -2025,6 +2024,161 @@ def render_sf_analysis(datasets: dict, info: dict, subsample_pts: int):
                "of intermittency. ζ_p are normalised by ζ_3 to compare with K41 (p/3) and She and Lévêque (1994). "
                f"With {n:,} samples, orders above about p = {p_max} are not converged (Dudok de Wit 2004) and "
                "drawn faded.")
+
+
+# ============================================================================
+# Phase coherence
+# ============================================================================
+
+_TRENDS = {'Cubic': 3, 'Linear': 1, 'None': None}
+PHASE_MAX_SAMPLES = 1 << 20
+
+
+@st.cache_data(show_spinner=False, ttl=3600, max_entries=32)
+def _phase_coherence(x: np.ndarray, max_lag: int, n_copies: int, order):
+    """Index and increment kurtosis of one variable (cached, so adding a variable computes only that one)."""
+    from physics import phase_coherence, close_series, structure_functions, log_lags
+    lags = log_lags(len(x), max_lag, 30)
+    return lags, phase_coherence(x, lags, n_copies, order), structure_functions(close_series(x, order), lags, (1,))['K']
+
+
+def render_phase_analysis(datasets: dict, info: dict, subsample_pts: int):
+    import pandas as pd
+    import plotly.graph_objects as go
+    from physics import longest_block
+    from plots import lab_style, auto_legend, COMPONENT_COLORS
+    st.markdown("### Phase Coherence")
+    lines = {k: v for k, v in _lines(datasets).items() if k != 'Position'}
+    if not lines:
+        st.info("Needs a time series dataset")
+        return
+    keys = sorted(lines, key=lambda k: (lines[k].attrs.get('label') not in ('B', 'E'), k))
+    c1, c2 = st.columns(2)
+    key = c1.selectbox("Dataset", keys, key="phase_dataset") if len(keys) > 1 else keys[0]
+    df = lines[key]
+    cols = c2.multiselect("Variables", list(df.columns), default=list(df.columns), key=f"phase_cols_{key}",
+                          format_func=_col_name)
+    if not cols:
+        st.caption("Pick at least one variable")
+        return
+    grid_t, grid, dt = _on_grid(df, list(df.columns))
+    grid = grid[:, [list(df.columns).index(c) for c in cols]]
+    block, i0, i1 = longest_block(grid)
+    if len(block) < 256:
+        st.error(f"Only {len(block)} samples in a row without a gap: the phases need at least 256. Load a longer "
+                 "interval or a higher data rate.")
+        return
+    if len(block) < 0.98 * len(grid):
+        st.warning(f"Phases need data without gaps, so only the longest unbroken stretch is used: "
+                   f"{grid_t[i0]:%Y-%m-%d %H:%M:%S} to {grid_t[i1 - 1]:%H:%M:%S}, "
+                   f"{100 * len(block) / len(grid):.0f} % of the interval.")
+    factor = int(np.ceil(len(block) / PHASE_MAX_SAMPLES))
+    if factor > 1:
+        block = block[:len(block) // factor * factor].reshape(-1, factor, block.shape[1]).mean(axis=1)
+        dt *= factor
+    n = len(block)
+
+    c1, c2, c3 = st.columns(3)
+    lo_lag, hi_lag = float(f"{10 * dt:.3g}"), float(f"{n * dt / 4:.4g}")
+    _clamp_state(f"phase_max_{key}", lo_lag, hi_lag)
+    max_s = c1.number_input("Largest Lag [s]", min_value=lo_lag, max_value=hi_lag, value=float(f"{n * dt / 10:.3g}"),
+                            format="%.4g", key=f"phase_max_{key}")
+    trend = c2.selectbox("Remove Trend", list(_TRENDS), key="phase_trend",
+                         help="Polynomial subtracted before the phases are computed. A slow change across the "
+                              "interval is itself a coherent structure and raises the index. Cubic as in Chian and "
+                              "Miranda (2009).")
+    copies = c3.number_input("Random-Phase Copies", 20, 500, 100, 10, key="phase_copies",
+                             help="Copies of the signal with the same spectrum and random phases. More copies give a "
+                                  "smoother index and take longer.")
+    results = {}
+    try:
+        with st.spinner("Computing the random-phase copies"), \
+                _timed("Phase coherence", st.session_state.get("perf_telemetry", False)):
+            for j, c in enumerate(cols):
+                if np.ptp(block[:, j]) > 0:
+                    results[c] = _phase_coherence(np.ascontiguousarray(block[:, j]), max(2, int(max_s / dt)),
+                                                  int(copies), _TRENDS[trend])
+    except Exception as e:
+        st.error(f"Phase coherence failed: {e}")
+        return
+    if not results:
+        st.error("The chosen variables are constant in this interval")
+        return
+    tau = next(iter(results.values()))[0] * dt
+    names = {c: f"|{df.attrs.get('label', '')}|" if _is_magnitude(df, c) else str(c) for c in results}
+    comps = _components(df)
+    scalar_colors = ['#000000', '#d62728', '#1f77b4', '#2ca02c']
+    colors = {c: '#000000' if _is_magnitude(df, c) else COMPONENT_COLORS[comps.index(c) % 3] if c in comps
+              else scalar_colors[i % 4] for i, c in enumerate(results)}
+
+    p1, p2 = st.columns(2)
+    rng_box = st.container()
+    rng = _tau_range_slider(rng_box, "Average Over log₁₀ τ [s]", f"phase_rng_{key}", tau,
+                            (np.log10(tau[0]), np.log10(tau[-1])), purpose="the mean index",
+                            help="Lags averaged in the table, shaded in the plot. Starts with every lag; set it to the "
+                                 "range you study.")
+    sel = (tau >= 10 ** rng[0] * 0.98) & (tau <= 10 ** rng[1] * 1.02)
+    coord = df.attrs.get('coord', '') if df.attrs.get('kind') == 'vector' else ''
+    with p1:
+        fig = go.Figure()
+        fig.add_vrect(x0=10 ** rng[0], x1=10 ** rng[1], fillcolor="rgba(53,102,214,0.07)", line_width=0, layer='below')
+        lo = np.min([r['lo'] for _, r, _ in results.values()], axis=0)
+        hi = np.max([r['hi'] for _, r, _ in results.values()], axis=0)
+        ok = np.isfinite(lo) & np.isfinite(hi)
+        fig.add_trace(go.Scatter(x=np.r_[tau[ok], tau[ok][::-1]], y=np.r_[hi[ok], lo[ok][::-1]], fill='toself',
+                                 fillcolor='rgba(120,120,120,0.28)', line=dict(width=0), mode='lines',
+                                 name='Random', hoverinfo='skip'))
+        for c, (_, r, _) in results.items():
+            fig.add_trace(go.Scatter(x=tau, y=r['C'], mode='lines+markers', name=names[c],
+                                     line=dict(color=colors[c], width=1.8), marker=dict(size=4)))
+        lab_style(fig, height=460, xtitle="Lag τ [s]", ytitle="Phase coherence index C<sub>φ</sub>", logx=True)
+        shown = np.concatenate([r['C'] for _, r, _ in results.values()] + [lo, hi])
+        shown = shown[np.isfinite(shown)]
+        fig.update_yaxes(range=[min(-0.1, shown.min() - 0.05), max(1.05, shown.max() + 0.05)] if len(shown) else [-0.1, 1.05])
+        _show(auto_legend(fig, width=400), "phase")
+    with p2:
+        fig = go.Figure()
+        for c, (_, _, k) in results.items():
+            fig.add_trace(go.Scatter(x=tau, y=k, mode='lines+markers', name=names[c],
+                                     line=dict(color=colors[c], width=1.8), marker=dict(size=4)))
+        fig.add_hline(y=3, line=dict(color='#888', dash='dash'), annotation_text="Gaussian",
+                      annotation_position="bottom right")
+        lab_style(fig, height=460, xtitle="Lag τ [s]", ytitle="Increment kurtosis K(τ)", logx=True, logy=True)
+        fig.update_yaxes(dtick=None)
+        _show(auto_legend(fig, width=400), "phase_k")
+
+    rows = []
+    for c, (_, r, _) in results.items():
+        good = sel & np.isfinite(r['C'])
+        if not good.any():
+            rows.append({'Variable': names[c], 'Mean C': "not determined", 'Largest C': "–", 'At τ [s]': "–",
+                         'Lags Above Random': "–"})
+            continue
+        best = np.nonzero(good)[0][int(np.argmax(r['C'][good]))]
+        rows.append({'Variable': names[c], 'Mean C': f"{r['C'][good].mean():.3f}",
+                     'Largest C': f"{r['C'][best]:.3f} ± {r['err'][best]:.3f}", 'At τ [s]': f"{tau[best]:.3g}",
+                     'Lags Above Random': f"{int(np.sum(r['C'][good] > r['hi'][good]))} of {int(good.sum())}"})
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+    if any(np.isnan(r['C']).any() for _, r, _ in results.values()):
+        st.caption("Lags where the index cannot be determined (its uncertainty is above 0.25) are left out: load a "
+                   "longer interval to reach them.")
+    st.caption(
+        "C_φ(τ) = (S_PRS − S_ORG)/(S_PRS − S_PCS) with S(τ) = ⟨|x(t + τ) − x(t)|⟩ (Hada et al. 2003; Koga et al. 2007; "
+        "Chian and Miranda 2009). ORG is the signal, PRS the mean of copies with the same power spectrum and random "
+        "phases, PCS the copy with all phases equal. 0: random phases; 1: fully aligned phases, that is coherent "
+        "structures. At the largest τ it can leave this range and says little. Grey: where 95 % of the random-phase copies fall; ± is their standard deviation. If the kurtosis "
+        "and C_φ rise together towards small τ, the intermittency comes from coherent structures. Noise has random "
+        "phases, so C_φ drops where the instrument noise takes over.")
+    st.caption(f"{_dataset_line(key, df, info)}{f', {coord}' if coord else ''}. {n:,} samples analysed"
+               + (f", averaged in blocks of {factor} to {1 / dt:.4g} samples/s" if factor > 1 else "")
+               + ". Fourier phases assume a periodic signal, and a jump between its ends would count as a coherent "
+                 "structure. Whatever trend is chosen, the ends are therefore trimmed by at most 2 % to a common level "
+                 "and the line joining them is subtracted. The random phases start from a fixed seed, so a repeat gives the same result.")
+    table = {'tau_s': tau}
+    for c, (_, r, k) in results.items():
+        table.update({f"C_{c}": r['C'], f"C_{c}_random_2.5%": r['lo'], f"C_{c}_random_97.5%": r['hi'], f"K_{c}": k})
+    st.download_button("Download Phase Coherence (CSV)", pd.DataFrame(table).to_csv(index=False),
+                       "themis_phase_coherence.csv", "text/csv", on_click="ignore")
 
 
 # ============================================================================
@@ -2277,7 +2431,7 @@ The angle brackets average over the whole interval or over a moving window. PVI 
     c1, c2 = st.columns(2, gap="large")
     c1.markdown(_table_html([
         ("Maximum PVI", f"{np.nanmax(pvi):.2f}"), (f"Events above θ = {threshold:g}", f"{n_events:,}"),
-        (f"Time above θ = {threshold:g}", f"{100 * np.mean(pvi > threshold):.2f} %"),
+        (f"Time above θ = {threshold:g}", f"{100 * np.mean(pvi[np.isfinite(pvi)] > threshold):.2f} %"),
         ("Increment flatness K(τ)", f"{flat:.2f}"), ("RMS increment", f"{rms:.3g} {unit}"),
         ("Lag τ", f"{lag} sample{'s' if lag != 1 else ''}, {lag * dt:.4g} s")]), unsafe_allow_html=True)
     c2.caption("An event is a run of consecutive samples above the threshold. For Gaussian vector increments PVI² "
@@ -2355,7 +2509,7 @@ def _overview_data(probe: str, fast: bool, trange: tuple, panels: tuple):
 
 
 def render_overview(datasets: dict, info: dict, subsample_pts: int):
-    from plots import plot_stack, PLOTLY_CONFIG, COMPONENT_COLORS
+    from plots import plot_stack, COMPONENT_COLORS
     if _server_only(info, "Event Overview"):
         return
     st.markdown("### Event Overview")
@@ -2417,8 +2571,7 @@ def render_overview(datasets: dict, info: dict, subsample_pts: int):
         st.rerun()
     if not out:
         return
-    st.plotly_chart(plot_stack(out, title=_interval_title(probe.upper(), "Overview", '', first_index)),
-                    width="stretch", config=PLOTLY_CONFIG)
+    _show(plot_stack(out, title=_interval_title(probe.upper(), "Overview", '', first_index)), "event_overview")
     st.caption(f"TH{probe.upper()}, FGM {'low rate' if fast else 'spin fit'}, EFI {'fast survey' if fast else 'spin fit'} "
                f"and ESA {'full' if fast else 'reduced'} moments and omnidirectional energy spectra (energy flux, "
                "eV/(cm² s sr eV)), GSE. Panels share the time axis. These products are loaded for the overview only; "
@@ -2532,7 +2685,7 @@ def _omni_rows(res, up):
 def render_context_page(datasets: dict, info: dict, subsample_pts: int):
     import pandas as pd
     import plotly.graph_objects as go
-    from plots import lab_style, auto_legend, PLOTLY_CONFIG
+    from plots import lab_style, auto_legend
     from physics import shue_magnetopause, fairfield_bow_shock
     if _server_only(info, "Solar Wind and Region"):
         return
@@ -2635,7 +2788,7 @@ def render_context_page(datasets: dict, info: dict, subsample_pts: int):
               title=f"TH{probe.upper()} | {t0:%d %B %Y} | P<sub>dyn</sub> {pdyn:.2f} nPa, B<sub>z</sub> {bz:.1f} nT")
     fig.update_xaxes(range=[x_hi, x_lo], scaleanchor='y', scaleratio=1, constrain='domain')
     fig.update_yaxes(range=[-y_lim, y_lim], constrain='domain')
-    st.plotly_chart(auto_legend(fig, width=900), width="stretch", config=PLOTLY_CONFIG)
+    _show(auto_legend(fig, width=900), "region")
     st.caption("The magnetopause is the Shue et al. (1998) model for the upstream P_dyn and B_z (GSM). The bow shock "
                "is the Fairfield (1971) average surface scaled so its nose matches the OMNI bow shock nose (Farris "
                "and Russell 1994 standoff distance). Both surfaces are taken as rotationally symmetric about the X "
@@ -2649,7 +2802,7 @@ def render_context_page(datasets: dict, info: dict, subsample_pts: int):
                                       line=dict(color=_REGION_COLORS['Solar wind'])))
         figd.add_hline(y=0, line=dict(color='black', width=1))
         lab_style(figd, height=320, xtitle="Epoch [UTC]", ytitle="Distance [R<sub>E</sub>]")
-        st.plotly_chart(auto_legend(figd, width=1100), width="stretch", config=PLOTLY_CONFIG)
+        _show(auto_legend(figd, width=1100), "boundary_distance")
         st.caption("Shortest distance to each model surface; positive outside the magnetopause, or upstream of the "
                    "bow shock.")
     if not res.get('nominal'):
@@ -2662,7 +2815,7 @@ def _render_omni(res, trange):
     import pandas as pd
     import plotly.graph_objects as go
     from plotly.subplots import make_subplots
-    from plots import lab_style, PLOTLY_CONFIG
+    from plots import lab_style
     st.markdown("#### Solar Wind Around the Interval")
     o = res['omni']
     t0, t1 = pd.Timestamp(trange[0]), pd.Timestamp(trange[1])
@@ -2685,7 +2838,7 @@ def _render_omni(res, trange):
         fig.update_yaxes(title_text=ytitle, title_font=dict(size=13), row=i, col=1)
     fig.update_layout(legend=dict(orientation='h', y=1.01, x=1, xanchor='right', yanchor='bottom'), margin=dict(t=50))
     fig.update_xaxes(title_text="Epoch [UTC]", row=len(panels), col=1)
-    st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
+    _show(fig, "solar_wind_omni")
     if len(o):
         st.caption(f"1-min OMNI, {o.index[0]:%d %B %Y %H:%M} to {o.index[-1]:%d %B %Y %H:%M} UTC. The shaded band "
                    "is the loaded interval.")
@@ -2695,7 +2848,7 @@ def _render_t96(datasets, res, probe, up):
     import pandas as pd
     import plotly.graph_objects as go
     from plotly.subplots import make_subplots
-    from plots import lab_style, PLOTLY_CONFIG
+    from plots import lab_style
     from physics import T96_VALID
     times = res['times']
     if len(times) > 400:
@@ -2750,7 +2903,7 @@ def _render_t96(datasets, res, probe, up):
                          title_font=dict(size=13), row=i + 1, col=1)
     fig.update_layout(legend=dict(orientation='h', y=1.01, x=1, xanchor='right', yanchor='bottom'), margin=dict(t=50))
     fig.update_xaxes(title_text="Epoch [UTC]", row=4, col=1)
-    st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
+    _show(fig, "field_model_t96")
     if obs is not None:
         d = obs - b_mod
         st.caption(f"Median ΔB = B_FGM − B_model: x {np.nanmedian(d[:, 0]):.1f}, y {np.nanmedian(d[:, 1]):.1f}, "
@@ -2783,6 +2936,7 @@ PAGE_TITLES = {
     'render_wavelet_analysis': "Wavelet Spectrogram",
     'render_pdf_analysis': "PDF and Moments",
     'render_sf_analysis': "Structure Functions",
+    'render_phase_analysis': "Phase Coherence",
     'render_cascade_analysis': "Energy Cascade Rate",
     'render_pvi_analysis': "Partial Variance of Increments (PVI)",
 }
@@ -2828,6 +2982,7 @@ def main():
         "Plasma": [page('plasma', render_plasma_page, 'plasma')],
         "Spectra": [page('psd', render_psd_analysis, 'psd'), page('wavelet', render_wavelet_analysis, 'wavelet')],
         "Statistics": [page('pdf', render_pdf_analysis, 'pdf'), page('sf', render_sf_analysis, 'structure-functions'),
+                       page('phase', render_phase_analysis, 'phase-coherence'),
                        page('cascade', render_cascade_analysis, 'cascade-rate'), page('pvi', render_pvi_analysis, 'pvi')],
     }, position="sidebar", expanded=True)
     _open_link()

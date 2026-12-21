@@ -31,153 +31,7 @@ class PDFResult:
     n_bins: int
 
 
-@dataclass
-class StatisticsResult:
-    """Container for statistical moments and descriptors."""
-    mean: float
-    median: float
-    std: float
-    variance: float
-    skewness: float
-    kurtosis: float
-    min_val: float
-    max_val: float
-    n_samples: int
-    n_nan: int
-
-
-def clean_data(data: np.ndarray, fill_value: float = np.nan) -> Tuple[np.ndarray, int]:
-    """
-    Clean data by removing NaN and infinite values.
-    
-    Args:
-        data: Input data array
-        fill_value: Value to identify as invalid (default: np.nan)
-        
-    Returns:
-        Tuple of (cleaned_data, number_of_removed_points)
-    """
-    # Create mask for valid data
-    valid_mask = np.isfinite(data)
-    
-    if fill_value != np.nan:
-        valid_mask &= (data != fill_value)
-    
-    n_removed = np.sum(~valid_mask)
-    cleaned = data[valid_mask]
-    
-    return cleaned, n_removed
-
-
-def _clean_data_and_time(
-    data: np.ndarray,
-    time_data: np.ndarray,
-    fill_value: float = np.nan
-) -> Tuple[np.ndarray, np.ndarray]:
-    """
-    Clean data and time arrays together to keep alignment.
-    """
-    if data is None or time_data is None:
-        raise ValueError("Data and time arrays are required for PSD.")
-    # Ensure 1D arrays
-    data = np.asarray(data).reshape(-1)
-    time_data = np.asarray(time_data).reshape(-1)
-
-    # Align lengths if needed
-    n = min(len(data), len(time_data))
-    data = data[:n]
-    time_data = time_data[:n]
-
-    valid_mask = np.isfinite(data)
-    if fill_value != np.nan:
-        valid_mask &= (data != fill_value)
-
-    # Filter invalid time values
-    if np.issubdtype(time_data.dtype, np.datetime64):
-        # datetime64 can be NaT
-        valid_mask &= ~np.isnat(time_data)
-    else:
-        valid_mask &= np.isfinite(time_data.astype(float))
-
-    return data[valid_mask], time_data[valid_mask]
-
-
-def _estimate_typical_dt(time_data: np.ndarray) -> float:
-    """
-    Estimate typical sampling interval, robust to gaps.
-    """
-    if len(time_data) < 2:
-        raise ValueError("Need at least 2 time points")
-
-    if np.issubdtype(time_data.dtype, np.datetime64):
-        dt = np.diff(time_data).astype('timedelta64[ns]').astype(float) / 1e9
-    else:
-        dt = np.diff(time_data.astype(float))
-
-    positive_dt = dt[dt > 0]
-    if len(positive_dt) == 0:
-        raise ValueError("Invalid time delta")
-
-    # Use lower-quantile median to avoid large gaps
-    q = np.quantile(positive_dt, 0.2)
-    dt_core = positive_dt[positive_dt <= q] if np.any(positive_dt <= q) else positive_dt
-    return float(np.median(dt_core))
-
-
-def calculate_sampling_frequency(time_data: np.ndarray) -> float:
-    """
-    Calculate sampling frequency from time array.
-    
-    Args:
-        time_data: Array of datetime64 values
-        
-    Returns:
-        Sampling frequency in Hz
-    """
-    typical_dt = _estimate_typical_dt(time_data)
-    if typical_dt <= 0:
-        raise ValueError("Invalid time delta")
-    return 1.0 / typical_dt
-
-
-def _largest_contiguous_segment(
-    time_data: np.ndarray,
-    gap_factor: float = 5.0
-) -> slice:
-    """
-    Return slice for the largest contiguous segment without large gaps.
-    """
-    if len(time_data) < 2:
-        return slice(0, len(time_data))
-
-    if np.issubdtype(time_data.dtype, np.datetime64):
-        dt = np.diff(time_data).astype('timedelta64[ns]').astype(float) / 1e9
-    else:
-        dt = np.diff(time_data.astype(float))
-
-    positive_dt = dt[dt > 0]
-    if len(positive_dt) == 0:
-        return slice(0, len(time_data))
-
-    typical_dt = _estimate_typical_dt(time_data)
-    gap_thresh = gap_factor * typical_dt
-
-    # Identify segment boundaries where gaps are large
-    gap_idxs = np.where(dt > gap_thresh)[0]
-    if len(gap_idxs) == 0:
-        return slice(0, len(time_data))
-
-    # Build segments
-    starts = np.concatenate(([0], gap_idxs + 1))
-    ends = np.concatenate((gap_idxs + 1, [len(time_data)]))
-
-    # Choose longest segment
-    lengths = ends - starts
-    max_idx = int(np.argmax(lengths))
-    return slice(int(starts[max_idx]), int(ends[max_idx]))
-
-
-# Not cached here: callers cache with the data hashed (see main.py).
+# Not cached here: callers cache with the data hashed (see streamlit_app.py).
 # st.cache_data skips '_'-prefixed arguments, so caching this function
 # returned one input's result for every other input.
 def compute_psd_welch(
@@ -290,146 +144,6 @@ def compute_psd_welch(
     )
 
 
-def compute_pdf(
-    _data: np.ndarray,
-    n_bins: int = 50,
-    range_sigma: float = 5.0,
-    density: bool = True
-) -> PDFResult:
-    """
-    Compute Probability Density Function using histogram.
-    
-    Args:
-        data: 1D data array
-        n_bins: Number of histogram bins
-        range_sigma: Range in standard deviations from mean (for auto range)
-        density: If True, normalize to probability density
-        
-    Returns:
-        PDFResult with bin centers and density values
-    """
-    # Clean data
-    clean, n_removed = clean_data(_data)
-    
-    if len(clean) < 10:
-        raise ValueError(f"Insufficient data points: {len(clean)}")
-    
-    # Calculate range based on data statistics
-    mean = np.mean(clean)
-    std = np.std(clean)
-    
-    # Set range to ±range_sigma standard deviations
-    data_min = np.min(clean)
-    data_max = np.max(clean)
-    
-    # Use actual data range if it's narrower than sigma range
-    bin_min = max(data_min, mean - range_sigma * std)
-    bin_max = min(data_max, mean + range_sigma * std)
-    
-    # Compute histogram
-    counts, bin_edges = np.histogram(
-        clean,
-        bins=n_bins,
-        range=(bin_min, bin_max),
-        density=density
-    )
-    
-    # Calculate bin centers
-    bin_centers = (bin_edges[:-1] + bin_edges[1:]) / 2
-    
-    return PDFResult(
-        bin_centers=bin_centers,
-        density=counts,
-        bin_edges=bin_edges,
-        n_samples=len(clean),
-        n_bins=n_bins
-    )
-
-
-
-
-
-def compute_statistics(_data: np.ndarray) -> StatisticsResult:
-    """
-    Compute statistical moments and descriptors.
-    
-    Args:
-        data: 1D data array
-        
-    Returns:
-        StatisticsResult with mean, median, std, variance, skewness, kurtosis
-    """
-    if len(_data) == 0:
-        return StatisticsResult(0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-    
-    # Lazy import
-    from scipy import stats
-
-    # Count NaN before cleaning
-    n_nan = np.sum(~np.isfinite(_data))
-    
-    # Clean data
-    clean, _ = clean_data(_data)
-    
-    if len(clean) < 4:
-        raise ValueError(f"Insufficient data points: {len(clean)}")
-    
-    return StatisticsResult(
-        mean=float(np.mean(clean)),
-        median=float(np.median(clean)),
-        std=float(np.std(clean, ddof=1)),
-        variance=float(np.var(clean, ddof=1)),
-        skewness=float(stats.skew(clean)),
-        kurtosis=float(stats.kurtosis(clean)),
-        min_val=float(np.min(clean)),
-        max_val=float(np.max(clean)),
-        n_samples=len(clean),
-        n_nan=int(n_nan)
-    )
-
-
-def fit_power_law(
-    _x: np.ndarray,
-    _y: np.ndarray,
-    x_range: Optional[Tuple[float, float]] = None
-) -> Tuple[float, float, float]:
-    """
-    Fit a power law y = A * x^alpha to data.
-    
-    Args:
-        x: Independent variable (e.g., frequency)
-        y: Dependent variable (e.g., PSD)
-        x_range: Optional (min, max) range for fitting
-        
-    Returns:
-        Tuple of (alpha, A, r_squared) where y = A * x^alpha
-    """
-    from scipy import stats
-    # Filter to positive values
-    mask = (_x > 0) & (_y > 0) & np.isfinite(_x) & np.isfinite(_y)
-    
-    if x_range is not None:
-        mask &= (_x >= x_range[0]) & (_x <= x_range[1])
-    
-    x_fit = _x[mask]
-    y_fit = _y[mask]
-    
-    if len(x_fit) < 3:
-        raise ValueError("Insufficient data points for power law fit")
-    
-    # Linear regression in log-log space
-    log_x = np.log10(x_fit)
-    log_y = np.log10(y_fit)
-    
-    slope, intercept, r_value, p_value, std_err = stats.linregress(log_x, log_y)
-    
-    alpha = slope
-    A = 10 ** intercept
-    r_squared = r_value ** 2
-    
-    return alpha, A, r_squared
-
-
 def find_target_alpha_range(f: np.ndarray, p: np.ndarray, target_alpha: float = -5/3, tolerance: float = 0.1,
                             local_tolerance: float = 0.5, min_decades: float = 0.3) -> Tuple[float, float, float]:
     """Widest frequency range whose spectral index is target_alpha within the tolerance.
@@ -511,68 +225,6 @@ def compute_pdf_robust(data_tuple: tuple, bins: int = 50) -> PDFResult:
         n_samples=len(data),
         n_bins=len(hist)
     )
-
-
-@st.cache_data(show_spinner=False)
-def cached_stats(data_tuple: tuple) -> StatisticsResult:
-    """Cached wrapper for statistics."""
-    data = np.asarray(data_tuple)
-    return compute_statistics(data)
-
-
-KDE_MAX_SAMPLES = 50_000
-
-
-@st.cache_data(show_spinner=False)
-def compute_kde(
-    data: np.ndarray,
-    kernel: str = 'gaussian',  # Kept for signature compatibility, but only gaussian is supported
-    bandwidth: float = None,
-    n_points: int = 200
-) -> Tuple[np.ndarray, np.ndarray]:
-    """
-    Compute Kernel Density Estimation using scipy (lightweight).
-    
-    Args:
-        data: 1D data array
-        kernel: Ignored (scipy uses gaussian) - kept for API compatibility
-        bandwidth: Bandwidth parameter (or None for scott/silverman)
-        n_points: Number of points for the evaluation grid
-        
-    Returns:
-        Tuple of (x_grid, density)
-    """
-    data_clean = data[np.isfinite(data)]
-    if len(data_clean) == 0:
-        return np.array([]), np.array([])
-        
-    min_val = data_clean.min()
-    max_val = data_clean.max()
-    range_val = max_val - min_val
-    margin = range_val * 0.1
-    x_grid = np.linspace(min_val - margin, max_val + margin, n_points)
-
-    try:
-        from scipy import stats
-        # scipy gaussian_kde uses 'scott' or 'silverman' rule, or a scalar constant for bandwidth multiplier
-        # mapping bandwidth to scipy format if provided as float (approximation)
-        bw_method = bandwidth if bandwidth else 'scott'
-
-        # Cost is O(N * n_points); fit on a fixed random subsample for large N.
-        # The histogram PDF still uses every sample.
-        sample = data_clean
-        if len(sample) > KDE_MAX_SAMPLES:
-            rng = np.random.default_rng(0)
-            sample = rng.choice(sample, KDE_MAX_SAMPLES, replace=False)
-
-        kde = stats.gaussian_kde(sample, bw_method=bw_method)
-        density = kde(x_grid)
-        return x_grid, density
-        
-    except Exception as e:
-        # Fallback
-        print(f"KDE Error: {e}")
-        return np.array([]), np.array([])
 
 
 # =============================================================================
@@ -898,6 +550,102 @@ def scaling_exponents(lags_s: np.ndarray, sf: Dict[str, np.ndarray], orders, tau
         zeta = fit.slope if not ess else fit.slope  # relative to zeta_3 = 1 under ESS
         res[p] = (float(zeta), float(fit.stderr))
     return res
+
+
+# =============================================================================
+# PHASE COHERENCE INDEX
+# =============================================================================
+
+def longest_block(values: np.ndarray, max_fill: int = 3) -> Tuple[np.ndarray, int, int]:
+    """Longest stretch of a uniform (N, ncomp) series without a gap longer than max_fill samples.
+
+    Shorter gaps inside it are filled by linear interpolation. Returns (block, first, last + 1)."""
+    v = np.asarray(values, dtype=np.float64)
+    if v.ndim == 1:
+        v = v[:, None]
+    good = np.nonzero(np.all(np.isfinite(v), axis=1))[0]
+    if not len(good):
+        return v[:0], 0, 0
+    cut = np.nonzero(np.diff(good) > max_fill + 1)[0]
+    first, last = good[np.r_[0, cut + 1]], good[np.r_[cut, len(good) - 1]]
+    k = int(np.argmax(last - first))
+    a, b = int(first[k]), int(last[k]) + 1
+    block = v[a:b].copy()
+    idx = np.arange(len(block))
+    ok = np.all(np.isfinite(block), axis=1)
+    if not ok.all():
+        for c in range(block.shape[1]):
+            block[~ok, c] = np.interp(idx[~ok], idx[ok], block[ok, c])
+    return block, a, b
+
+
+def close_series(x: np.ndarray, order: Optional[int]) -> np.ndarray:
+    """Subtract a polynomial fit (None: nothing) and make the series close on itself.
+
+    The first and last point are chosen at nearly the same level, trimming at most 2 % of the
+    series, and the straight line that joins them is subtracted. Without the trimming the line
+    between two noisy end points would be a trend of its own. The length returned is even and
+    suits a fast Fourier transform."""
+    from scipy.fft import prev_fast_len
+    x = np.asarray(x, dtype=np.float64)
+    if order is not None:
+        t = np.linspace(-1, 1, len(x))
+        x = x - np.polyval(np.polyfit(t, x, order), t)
+    n = prev_fast_len(len(x) - len(x) // 50, real=True)
+    while n % 2:
+        n = prev_fast_len(n - 1, real=True)
+    a = int(np.argmin(np.abs(x[n - 1:] - x[:len(x) - n + 1])))
+    x = x[a:a + n]
+    return x - np.linspace(x[0], x[-1], n)
+
+
+def phase_coherence(x: np.ndarray, lags: np.ndarray, n_copies: int = 100, detrend: Optional[int] = 3,
+                    seed: int = 0, max_increments: int = 200_000, max_error: float = 0.25) -> Dict[str, np.ndarray]:
+    """Phase coherence index of one gap-free series (Hada et al. 2003; Koga et al. 2007).
+
+        C(τ) = (S_PRS − S_ORG) / (S_PRS − S_PCS),   S(τ) = ⟨|x(t + τ) − x(t)|⟩
+
+    ORG is the series, PRS its mean over n_copies copies with the same Fourier amplitudes and random
+    phases, PCS the copy with all phases equal. 0: random phases, 1: fully aligned phases.
+
+    The Fourier phases describe a periodic series. A jump between the last and the first point of
+    an interval is itself a phase-aligned structure, and in steep spectra it alone gives C of 0.4 to
+    0.8 for a signal with random phases. close_series removes the jump, which brings that to zero.
+    C can leave the range 0 to 1 at the largest lags, where S_PCS is no longer the shortest path.
+
+    Returns C, the band [lo, hi] that holds 95 % of the random-phase copies, and err, their standard
+    deviation in units of C. Lags where err exceeds max_error (few independent increments, or
+    S_PRS ≈ S_PCS) are NaN.
+    """
+    from scipy import fft
+    x = close_series(x, detrend)
+    x = x - x.mean()
+    n = len(x)
+    amp = np.abs(fft.rfft(x))
+    amp[0] = 0.0
+    lags = np.asarray(lags, dtype=int)
+
+    def path(y):
+        return np.array([np.mean(np.abs(y[lag:] - y[:-lag])[::max(1, (n - lag) // max_increments)]) for lag in lags])
+    rng = np.random.default_rng(seed)
+    s_copies = np.empty((n_copies, len(lags)))
+    for i in range(n_copies):
+        phase = np.exp(2j * np.pi * rng.random(len(amp)))
+        phase[-1] = 1.0                      # the Nyquist term of an even series is real
+        s_copies[i] = path(fft.irfft(amp * phase, n))
+    s_org = path(x)
+    s_pcs = path(np.roll(fft.irfft(amp.astype(complex), n), n // 2))       # its peak in the middle
+    s_prs = s_copies.mean(axis=0)
+    span = s_prs - s_pcs
+    with np.errstate(invalid='ignore', divide='ignore'):
+        c = (s_prs - s_org) / span
+        spread = (s_prs - s_copies) / span
+        err = spread.std(axis=0, ddof=1)
+    lo, hi = np.percentile(spread, [2.5, 97.5], axis=0)
+    bad = ~(np.isfinite(c) & (span > 0) & (err <= max_error))
+    for a in (c, lo, hi):
+        a[bad] = np.nan
+    return {'C': c, 'lo': lo, 'hi': hi, 'err': err}
 
 
 # =============================================================================

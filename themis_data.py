@@ -139,6 +139,52 @@ def _vector(df: pd.DataFrame, sym: str) -> pd.DataFrame:
     return df
 
 
+def _energy_spectra(entry: dict, t0: pd.Timestamp, t1: pd.Timestamp):
+    """ESA energy spectra in [t0, t1], or None without data.
+
+    ESA switches between energy tables during a day (24 or 32 ion channels, for example), so the
+    energies are those of the spectra inside the interval. When the table changes within it, the
+    spectra taken with the other tables are interpolated (log flux against log energy) onto the
+    most common one, and attrs['tables'] says how many there were."""
+    t = _epoch(entry['x'])
+    keep = (t >= t0.value) & (t <= t1.value)
+    if not keep.any():
+        return None
+    y = np.asarray(entry['y'], dtype=np.float64)[keep].copy()
+    y[np.abs(y) > 1e30] = np.nan
+    energies = np.asarray(entry.get('v'), dtype=np.float64)
+    if energies.ndim == 1:
+        energies = np.broadcast_to(energies, y.shape)
+    else:
+        energies = energies[keep]
+    energies = np.where(np.isfinite(energies) & (energies > 0), energies, 0.0)
+    tables, which, count = np.unique(energies, axis=0, return_inverse=True, return_counts=True)
+    which = which.ravel()
+    used = [k for k in np.argsort(-count) if (tables[k] > 0).any()]
+    if not used:
+        return None
+    main = used[0]
+    ok = tables[main] > 0
+    e_main = tables[main][ok]
+    flux = np.full((len(y), int(ok.sum())), np.nan)
+    flux[which == main] = y[which == main][:, ok]
+    for k in used[1:]:
+        ch = np.nonzero(tables[k] > 0)[0]
+        ch = ch[np.argsort(tables[k][ch])]
+        for i in np.nonzero(which == k)[0]:
+            good = ch[np.isfinite(y[i, ch]) & (y[i, ch] > 0)]
+            if len(good) > 1:
+                flux[i] = np.exp(np.interp(np.log(e_main), np.log(tables[k][good]), np.log(y[i, good]),
+                                           left=np.nan, right=np.nan))
+    has = np.isfinite(flux).any(axis=0)
+    if not has.any():
+        return None
+    df = _frame({'x': np.asarray(entry['x'])[keep], 'y': flux[:, has]}, [f"{e:.4g} eV" for e in e_main[has]], t0, t1)
+    df.attrs.update(kind='spectrogram', label='Energy flux', unit='eV/(cm² s sr eV)',
+                    energies=[float(e) for e in e_main[has]], energy_unit='eV', tables=len(used))
+    return df
+
+
 # ---------------------------------------------------------------------------
 # Loader
 # ---------------------------------------------------------------------------
@@ -202,16 +248,8 @@ def load(inst: str, rate: str, probe: str, trange, coord: str = 'gse', species: 
             out[f"{who} density"], out[f"{who} velocity"], out[f"{who} temperature"] = n, v, temp
             ef_name = f"{pre}_en_eflux"
             if ef_name in data:
-                entry = data[ef_name]
-                energies = np.asarray(entry.get('v'), dtype=np.float64)
-                if energies.ndim == 2:
-                    energies = np.nanmedian(energies, axis=0)
-                ok = np.isfinite(energies) & (energies > 0)
-                spec_df = _frame({'x': entry['x'], 'y': np.asarray(entry['y'], dtype=np.float64)[:, ok]},
-                                 [f"{e:.4g} eV" for e in energies[ok]], t0, t1)
-                if not spec_df.empty:
-                    spec_df.attrs.update(kind='spectrogram', label='Energy flux', unit='eV/(cm² s sr eV)',
-                                         energies=[float(e) for e in energies[ok]], energy_unit='eV')
+                spec_df = _energy_spectra(data[ef_name], t0, t1)
+                if spec_df is not None:
                     out[f"{who} energy flux"] = spec_df
     elif inst == 'state':
         name = f"th{p}_pos_{coord}"
@@ -450,7 +488,12 @@ def read_cdf(raw: bytes) -> dict:
                 if fill is not None:
                     arr[np.isclose(arr, float(np.asarray(fill).ravel()[0]))] = np.nan
                 arr[np.abs(arr) > 1e30] = np.nan
-                unit = str(atts.get('UNITS', '') or '').strip()
+                # THEMIS files write 'nT GSE' and 'cm^-3 (All Qs)' as units
+                unit = re.sub(r'\s*\(All Qs\)', '', str(atts.get('UNITS', '') or '')).strip()
+                coord = ''
+                if m := re.fullmatch(r'(.*\S)\s+(GSE|GSM|DSL|SSL|SPG)', unit):
+                    unit, coord = m.groups()
+                unit = unit.replace('^-3', '⁻³').replace('^3', '³')
                 if arr.ndim == 1:
                     df = pd.DataFrame({v: arr}, index=times)
                     df.attrs.update(kind='scalar', label=v, unit=unit)
@@ -463,7 +506,7 @@ def read_cdf(raw: bytes) -> dict:
                     continue
                 df = df[~df.index.duplicated()].sort_index()
                 if np.isfinite(df.to_numpy()).any():
-                    df.attrs.update(instrument='CDF', rate='', probe='', level='', coord='')
+                    df.attrs.update(instrument='CDF', rate='', probe='', level='', coord=coord if arr.ndim == 2 else '')
                     out[v] = df
         if not out:
             raise ValueError("no time series with one value or a 3- or 4-component vector per time")
