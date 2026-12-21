@@ -1102,14 +1102,18 @@ def plot_stack(panels: List[Dict[str, Any]], title: str = '', max_cols: int = 15
         if shade:
             fig.add_vrect(x0=shade[0], x1=shade[1], fillcolor='rgba(0,0,0,0.06)', line_width=0, row=i, col=1)
 
+    # Room above the panels for a legend that wraps (estimated at a 550 px wide plot)
+    rows = max(1, int(np.ceil(sum(8 * len(str(k)) + 50 for k in legend_names) / 550)))
+    top = 70 + 22 * rows
+    height = max(360, 170 * n + 20 + top)
     fig.update_layout(
         plot_bgcolor='white', paper_bgcolor='white',
         font=dict(family='Space Grotesk, sans-serif'),
-        title=dict(text=title, font=dict(size=20, color='black'), x=0.05, y=0.99 - 0.02 / n),
-        height=max(360, 170 * n + 110), hovermode='x',
-        legend=dict(orientation='h', yanchor='bottom', y=1.0, xanchor='right', x=1,
-                    font=dict(size=12, color='black')),
-        margin=dict(l=80, r=40, t=90, b=50),
+        title=dict(text=title, font=dict(size=20, color='black'), x=0.05, y=1 - 28 / height, yanchor='middle'),
+        height=height, hovermode='x',
+        legend=dict(orientation='h', yanchor='bottom', y=1 + 8 / (height - top - 50), xanchor='right', x=1,
+                    bgcolor='rgba(255,255,255,0)', font=dict(size=12, color='black')),
+        margin=dict(l=80, r=40, t=top, b=50),
     )
     fig.update_xaxes(showline=True, linewidth=1, linecolor='black', mirror=True, ticks='outside',
                      showgrid=False, tickfont=dict(size=12, color='black'))

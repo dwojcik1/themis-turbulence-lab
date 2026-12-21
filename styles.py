@@ -477,7 +477,7 @@ def _get_cached_css() -> str:
     section[data-testid="stSidebar"] .st-key-sb_logo button:active {{
         width: 144px; height: 59px; min-height: 0; padding: 0;
         border: none !important; border-radius: 4px; transform: none !important;
-        background: transparent url('app/static/logo.png') left center / contain no-repeat !important;
+        background: transparent url('app/static/logo.png?v=2') left center / contain no-repeat !important;
         color: transparent !important; box-shadow: none !important;
     }}
     section[data-testid="stSidebar"] .st-key-sb_logo button p {{ font-size: 0 !important; }}
@@ -492,7 +492,7 @@ def _get_cached_css() -> str:
     .st-key-main_logo button:focus, .st-key-main_logo button:active {{
         width: 96px; height: 39px; min-height: 0; padding: 0;
         border: none !important; border-radius: 4px; transform: none !important;
-        background: transparent url('app/static/logo.png') left center / contain no-repeat !important;
+        background: transparent url('app/static/logo.png?v=2') left center / contain no-repeat !important;
         color: transparent !important; box-shadow: none !important;
     }}
     .st-key-main_logo button p {{ font-size: 0 !important; }}

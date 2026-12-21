@@ -53,7 +53,7 @@ class Instrument:
 INSTRUMENTS = {
     'fgm': Instrument(
         'FGM', 'Fluxgate magnetometer',
-        {'fgs': 'Spin fit, 3 s', 'fgl': 'Low rate, 4 Hz', 'fgh': 'High rate, 128 Hz (burst only)'},
+        {'fgs': 'Spin fit, 3 to 4 s', 'fgl': 'Low rate, 4 Hz', 'fgh': 'High rate, 128 Hz (burst only)'},
         {'fgs': 1 / 3, 'fgl': 4, 'fgh': 128}),
     'scm': Instrument(
         'SCM', 'Search-coil magnetometer',
@@ -62,13 +62,13 @@ INSTRUMENTS = {
         note='Calibrated waveforms in nT. Fast survey and burst data exist only in parts of each orbit.'),
     'efi': Instrument(
         'EFI', 'Electric field instrument',
-        {'efs': 'Spin fit, 3 s', 'eff': 'Fast survey, 8 Hz', 'efp': 'Particle burst, 128 Hz',
+        {'efs': 'Spin fit, 3 to 4 s', 'eff': 'Fast survey, 8 Hz', 'efp': 'Particle burst, 128 Hz',
          'efw': 'Wave burst, 8192 Hz'},
         {'efs': 1 / 3, 'eff': 8, 'efp': 128, 'efw': 8192},
         note='E with E·B = 0 used to fill the spin-axis component (the dot0 product).'),
     'esa': Instrument(
         'ESA', 'Electrostatic analyser: moments and energy spectra',
-        {'r': 'Reduced, 3 s', 'f': 'Full distribution', 'b': 'Burst, 3 s'},
+        {'r': 'Reduced, 3 to 4 s', 'f': 'Full distribution', 'b': 'Burst, 3 to 4 s'},
         {'r': 1 / 3, 'f': 1 / 3, 'b': 1 / 3}, species=True,
         note='Ground-computed moments: density, velocity, temperature and the omnidirectional energy flux.'),
     'state': Instrument(
@@ -81,7 +81,7 @@ def rate_label(inst: str, rate: str) -> str:
 
 
 def spec_label(spec: dict) -> str:
-    """'FGM low rate, 4 Hz' or 'ESA reduced, 3 s, ions' for a load-list entry."""
+    """'FGM low rate, 4 Hz' or 'ESA reduced, ions' for a load-list entry."""
     inst = INSTRUMENTS[spec['inst']]
     parts = [f"{inst.short} {rate_label(spec['inst'], spec['rate']).split(',')[0].lower()}"]
     if inst.species:

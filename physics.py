@@ -5,7 +5,7 @@ Pure mathematical functions for spectral analysis, statistics, and turbulence.
 """
 
 import numpy as np
-from typing import Tuple, Dict, Optional, Union
+from typing import Tuple, Dict, Optional
 from dataclasses import dataclass
 import streamlit as st
 
@@ -18,6 +18,7 @@ class PSDResult:
     sampling_frequency: float
     nperseg: int
     method: str = 'welch'
+    n_segments: int = 0      # half-overlapping windows averaged, over all data blocks
 
 
 @dataclass
@@ -190,7 +191,9 @@ def compute_psd_welch(
     scaling: str = 'density'
 ) -> PSDResult:
     """
-    Compute PSD for spacecraft data, handling gaps by averaging PSDs of valid segments.
+    Compute PSD for spacecraft data. Data gaps split the series into blocks; the blocks'
+    spectra are averaged, each weighted by its number of windows, so that every window
+    counts the same however the gaps fall.
     """
     # 1. Clean NaNs (Basic cleanup) and keep time aligned
     from scipy import signal
@@ -248,7 +251,7 @@ def compute_psd_welch(
     if noverlap is None:
         noverlap = nperseg // 2
     
-    psd_list = []
+    psd_list, n_windows = [], []
     
     # 5. Compute PSD for each valid segment
     for sl in segment_slices:
@@ -268,20 +271,22 @@ def compute_psd_welch(
             scaling=scaling
         )
         psd_list.append(p_seg)
+        n_windows.append((len(segment_data) - noverlap) // (nperseg - noverlap))
     
     if not psd_list:
         raise ValueError(f"No contiguous data segments were long enough for nperseg={nperseg}")
     
-    # 6. Average the PSDs (weighted by number of windows could be done, but simple mean is standard)
+    # 6. Average the PSDs, weighted by the number of windows in each block
     # Note: signal.welch returns same freq bins if fs and nperseg are constant
-    avg_power = np.mean(psd_list, axis=0)
+    avg_power = np.average(psd_list, axis=0, weights=n_windows)
     
     return PSDResult(
         frequencies=freqs,  # Frequencies are consistent across segments
         power=avg_power,
         sampling_frequency=fs,
         nperseg=nperseg,
-        method='welch_multi_segment'
+        method='welch_multi_segment',
+        n_segments=int(sum(n_windows))
     )
 
 
@@ -425,130 +430,41 @@ def fit_power_law(
     return alpha, A, r_squared
 
 
-def find_target_alpha_range(
-    _frequencies: np.ndarray,
-    _power: np.ndarray,
-    target_alpha: float = -5/3,
-    tolerance: float = 0.4,       # Relaxed tolerance
-    min_bandwidth: float = 0.3    # Slightly shorter min bandwidth
-) -> Tuple[float, float, float]:
-    """
-    Find the widest frequency range where the spectral slope matches target_alpha.
-    
-    Robust algorithm for space physics turbulence:
-    1. Smooths the PSD in log-log space.
-    2. Computes local slope gradient.
-    3. Finds the longest contiguous region where specific slope is sustained.
-    4. Fallback: Scans a fixed wide window (0.8 decade) to find best global match.
-    
-    Args:
-        frequencies: Frequency array in Hz
-        power: Power spectral density array
-        target_alpha: Target spectral index (e.g. -1.67)
-        tolerance: Allowed deviation from target slope (default 0.4)
-        min_bandwidth: Minimum width of the fit in decades (default 0.3)
-        
-    Returns:
-        Tuple of (f_min, f_max, fitted_alpha) for the best matching range.
-    """
-    from scipy import signal, stats
-    # 1. Filter valid data
-    mask = (_frequencies > 0) & (_power > 0) & np.isfinite(_frequencies) & np.isfinite(_power)
-    f_valid = _frequencies[mask]
-    p_valid = _power[mask]
-    
-    if len(f_valid) < 10:
-        raise ValueError("Insufficient data points")
-    
-    log_f = np.log10(f_valid)
-    log_p = np.log10(p_valid)
-    
-    # 2. Compute local slope using Savitzky-Golay (smooth derivative)
-    window_len = min(len(log_f), 31)
-    if window_len % 2 == 0: window_len -= 1
-    if window_len < 5: return f_valid[0], f_valid[-1], -1.0
-    
-    local_slopes = signal.savgol_filter(log_p, window_length=window_len, polyorder=2, deriv=1, delta=np.mean(np.diff(log_f)))
-    
-    # 3. Identify regions where slope is within tolerance
-    diff = np.abs(local_slopes - target_alpha)
-    match_mask = diff <= tolerance
-    
-    best_segment = None
-    best_width = -1.0
-    
-    # Check for contiguous matches
-    if np.any(match_mask):
-        match_indices = np.where(match_mask)[0]
-        splits = np.where(np.diff(match_indices) > 1)[0] + 1
-        segments = np.split(match_indices, splits)
-        
-        for seg in segments:
-            if len(seg) < 10: continue
-            
-            f_start = f_valid[seg[0]]
-            f_end = f_valid[seg[-1]]
-            width_decades = np.log10(f_end) - np.log10(f_start)
-            
-            # Bonus score for being close to target (tie-breaker)
-            # But primarily width
-            if width_decades > best_width:
-                best_width = width_decades
-                best_segment = seg
+def find_target_alpha_range(f: np.ndarray, p: np.ndarray, target_alpha: float = -5/3, tolerance: float = 0.1,
+                            local_tolerance: float = 0.5, min_decades: float = 0.3) -> Tuple[float, float, float]:
+    """Widest frequency range whose spectral index is target_alpha within the tolerance.
 
-    # 4. Result or Fallback
-    if best_segment is not None and best_width >= min_bandwidth:
-        # Found a good contiguous segment
-        start_idx = best_segment[0]
-        end_idx = best_segment[-1]
-    else:
-        # Fallback: "Sliding Decade" Search
-        # Scan with a fixed width of ~0.8 decades (or max possible)
-        total_decades = log_f[-1] - log_f[0]
-        target_width = min(0.8, total_decades * 0.5) 
-        
-        best_err = np.inf
-        start_idx, end_idx = 0, len(f_valid)-1
-        
-        # Scan indices
-        min_pts_fallback = 15
-        if len(f_valid) < min_pts_fallback:
-             start_idx, end_idx = 0, len(f_valid)-1
-        else:
-            for i in range(len(f_valid) - min_pts_fallback):
-                # Define window start
-                f_start_val = log_f[i]
-                
-                # Find index corresponding to f_start_val + target_width
-                target_log_end = f_start_val + target_width
-                j = np.searchsorted(log_f, target_log_end)
-                
-                if j >= len(f_valid):
-                    break
-                    
-                if (j - i) < min_pts_fallback:
-                    continue
-                
-                # Fit this window
-                slope, _, _, _, _ = stats.linregress(log_f[i:j], log_p[i:j])
-                err = abs(slope - target_alpha)
-                
-                if err < best_err:
-                    best_err = err
-                    start_idx = i
-                    end_idx = j
+    Works on the log-binned spectrum (20 bins per decade). A range qualifies when its fitted
+    slope is within `tolerance` of the target and the slope of every min_decades-wide stretch
+    inside it is within `local_tolerance`, so a range cannot straddle a spectral break.
+    Returns (f_min, f_max, fitted slope). Raises ValueError, naming the closest slope found,
+    when no range qualifies.
+    """
+    x, y = log_bin_spectrum(f, p)
+    m = max(4, int(round(min_decades * 20)) + 1)      # points in the shortest range
+    if len(x) < m:
+        raise ValueError("the spectrum is too short for a fit")
 
-    # Final Return
-    f_seg = f_valid[start_idx:end_idx]
-    p_seg = p_valid[start_idx:end_idx]
-    
-    # Safety: ensure > 2 points
-    if len(f_seg) < 3:
-         # Extreme fallback
-         return f_valid[0], f_valid[-1], -1.0
-         
-    fitted_alpha, _, _ = fit_power_law(f_seg, p_seg)
-    return f_valid[start_idx], f_valid[end_idx-1] if end_idx < len(f_valid) else f_valid[-1], fitted_alpha
+    def slope(i, j):
+        dx = x[i:j] - x[i:j].mean()
+        return float(dx @ y[i:j] / (dx @ dx))
+    local = np.array([slope(i, i + m) for i in range(len(x) - m + 1)])
+    good = np.abs(local - target_alpha) <= local_tolerance
+    best = None
+    for i in range(len(local)):
+        for j in range(i + m, len(x) + 1):
+            if not good[j - m]:                       # the newest stretch leaves the tolerance
+                break
+            if not good[i]:
+                break
+            a = slope(i, j)
+            if abs(a - target_alpha) <= tolerance and (best is None or x[j - 1] - x[i] > best[1] - best[0]):
+                best = (x[i], x[j - 1], a)
+    if best is None:
+        k = int(np.argmin(np.abs(local - target_alpha)))
+        raise ValueError(f"no part of this spectrum at least {min_decades:g} decades wide has α = {target_alpha:.2f} "
+                         f"± {tolerance:g}; the closest slope is {local[k]:.2f}, near {10 ** x[k + m // 2]:.3g} Hz")
+    return float(10 ** best[0]), float(10 ** best[1]), best[2]
 
 
 @st.cache_data(show_spinner=False)
@@ -660,7 +576,7 @@ def compute_kde(
 
 
 # =============================================================================
-# FOUR-SPACECRAFT GEOMETRY
+# PLASMA PARAMETERS
 # =============================================================================
 
 _E = 1.602176634e-19       # C
@@ -1131,26 +1047,31 @@ def cone_of_influence(n: int, dt: float) -> np.ndarray:
 # SPECTRAL RANGES: PIECEWISE POWER LAWS WITHOUT OVERLAP
 # =============================================================================
 
-def log_bin_spectrum(f: np.ndarray, p: np.ndarray, per_decade: int = 20):
-    """Average a spectrum in equal log-frequency bins (geometric means)."""
+def log_bin_spectrum(f: np.ndarray, p: np.ndarray, per_decade: int = 20, counts: bool = False):
+    """Average a spectrum in equal log-frequency bins (geometric means).
+
+    Returns (log10 f, log10 p), and the number of spectral points in each bin when counts=True."""
     ok = (f > 0) & (p > 0) & np.isfinite(p)
     lf, lp = np.log10(f[ok]), np.log10(p[ok])
     if len(lf) < 4:
-        return lf, lp
+        return (lf, lp, np.ones(len(lf))) if counts else (lf, lp)
     edges = np.arange(lf.min(), lf.max() + 1.0 / per_decade, 1.0 / per_decade)
     which = np.digitize(lf, edges)
-    xs, ys = [], []
+    xs, ys, ms = [], [], []
     for b in np.unique(which):
         m = which == b
         xs.append(lf[m].mean())
         ys.append(lp[m].mean())
+        ms.append(int(m.sum()))
+    if counts:
+        return np.array(xs), np.array(ys), np.array(ms, dtype=np.float64)
     return np.array(xs), np.array(ys)
 
 
-def _segment_cost(x, y):
-    """Prefix sums so the least-squares error of a line on x[i:j] costs O(1)."""
+def _segment_cost(x, y, w):
+    """Prefix sums so the weighted least-squares error of a line on x[i:j] costs O(1)."""
     c = lambda a: np.concatenate([[0.0], np.cumsum(a)])
-    return c(np.ones_like(x)), c(x), c(y), c(x * x), c(x * y), c(y * y)
+    return c(w), c(w * x), c(w * y), c(w * x * x), c(w * x * y), c(w * y * y)
 
 
 def _sse(S, i, j):
@@ -1169,22 +1090,24 @@ def spectral_breaks(f: np.ndarray, p: np.ndarray, max_ranges: int = 4, min_decad
 
     The spectrum is log-binned (20 bins per decade), then the best split into k
     straight lines (least squares in log-log) is found exactly by dynamic programming
-    for k = 1..max_ranges; k is chosen by the Bayesian information criterion. Adjacent
+    for k = 1..max_ranges; k is chosen by the Bayesian information criterion. Each bin is
+    weighted by its number of spectral points (up to 30): the lowest bins hold one or two
+    points and scatter most, and unweighted they were often split off as a range. Adjacent
     ranges whose slopes differ by less than min_slope_change are merged.
     Returns a list of (f_start, f_end) in Hz.
     """
-    x, y = log_bin_spectrum(f, p)
+    x, y, w = log_bin_spectrum(f, p, counts=True)
     sel = np.ones_like(x, dtype=bool)
     if f_lo:
         sel &= x >= np.log10(f_lo)
     if f_hi:
         sel &= x <= np.log10(f_hi)
-    x, y = x[sel], y[sel]
+    x, y, w = x[sel], y[sel], np.minimum(w[sel], 30.0)
     n = len(x)
     if n < 8:
         return [(10 ** x[0], 10 ** x[-1])] if n else []
     min_pts = max(4, int(round(min_decades * 20)))
-    S = _segment_cost(x, y)
+    S = _segment_cost(x, y, w / w.mean())
     INF = float('inf')
     best = {}
     cost = [[INF] * (n + 1) for _ in range(max_ranges + 1)]
@@ -1301,7 +1224,6 @@ def name_range(alpha: float, lo: float, hi: float, position: int, count: int,
         return "Electron transition"
     top = sorted(range(4), key=lambda i: -share[i])[:2]
     a, b = sorted(top)
-    return f"{zones[a].replace(' range', '')} to {zones[b].replace(' range', '').lower()}"
     return f"{zones[a].replace(' range', '')} to {zones[b].replace(' range', '').lower()}"
 
 

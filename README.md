@@ -14,7 +14,7 @@ A light companion to the [MMS Turbulence Lab](https://mms-turbulence-lab.streaml
 - **Data availability:** for the chosen day, when each data rate has data, with every fast-survey and burst stretch listed; picking one fills in the time range and data rate.
 - **Plot orbits** of any of the five probes from the STATE positions, and **upload a CDF file** of your own to analyse its time series.
 - **Mission Info** on THEMIS and ARTEMIS in the sidebar.
-- Two example intervals: the 26 February 2008 substorm onset on THEMIS D (Angelopoulos et al. 2008) and solar wind upstream of the Moon on ARTEMIS P2.
+- Two example events that fill in the probe and the time range: the 26 February 2008 substorm onset on THEMIS D (Angelopoulos et al. 2008) and solar wind upstream of the Moon on ARTEMIS P2.
 - **Shareable links:** the address holds the probe, products, coordinates, interval and page, so a copied link or a reload reopens the same view.
 
 **Pages**
@@ -50,7 +50,7 @@ The first load of a session imports PySPEDAS (about 10 s); the first load of a d
 ## Notes on the data
 
 - Fast survey and burst products (FGM 128 Hz, SCM, EFI 8 Hz and above, ESA burst) cover only parts of each orbit; the app reports when an interval has none.
-- A request is limited to about 8 million samples per product, so 8192 Hz wave burst data load in windows of at most about 15 minutes.
+- A request is limited to 31 days and about 8 million samples per product, so 8192 Hz wave burst data load in windows of at most about 15 minutes.
 - ESA moments are ground moments that assume protons; ion velocity is blanked where the instrument flags it, which is common in the cold solar wind beam.
 - EFI uses the dot0 product, which fills the spin-axis component from E·B = 0.
 - Taylor-shifted frequencies assume the flow is much faster than the Alfvén speed; the app warns when V/V_A < 2. In the near-Earth plasma sheet this often fails.

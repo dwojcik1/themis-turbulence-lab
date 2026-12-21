@@ -23,6 +23,7 @@ from themis_data import INSTRUMENTS, PROBES, SPECIES, COORDS, MISSION_START, rat
 
 APP_NAME = "THEMIS Turbulence Lab"
 MAX_SAMPLES = 8_000_000      # per product: keeps a free Streamlit Cloud instance within memory
+MAX_DAYS = 31                # daily files per product (10 to 60 MB each), so a wrong year is caught before the download
 
 
 # ============================================================================
@@ -164,6 +165,8 @@ def _request_from_link():
     t0, t1 = (datetime.strptime(qp.get(k), _LINK_FMT) for k in ('t0', 't1'))
     if not t0 < t1:
         raise ValueError("the interval ends before it starts")
+    if t0.date() < MISSION_START or t1.date() > datetime.now().date():
+        raise ValueError(f"the interval must lie between {MISSION_START} and today")
     coord = qp.get('c') or 'gse'
     if coord not in COORDS:
         raise ValueError(f"unknown coordinate system '{coord}'")
@@ -174,6 +177,8 @@ def _request_from_link():
         if inst not in INSTRUMENTS or rate not in INSTRUMENTS[inst].rates:
             raise ValueError(f"unknown product '{item}'")
         species = parts[2] if len(parts) > 2 else ('i' if INSTRUMENTS[inst].species else '')
+        if species not in (('i', 'e', 'ie') if INSTRUMENTS[inst].species else ('',)):
+            raise ValueError(f"unknown species in '{item}'")
         specs.append({'inst': inst, 'rate': rate, 'species': species})
     return {'probe': probe, 'trange': [t0.strftime(_FMT), t1.strftime(_FMT)], 'coord': coord, 'specs': specs}
 
@@ -216,23 +221,34 @@ def _share_link() -> str:
 def _request_summary(req: dict) -> tuple:
     if req.get('file'):
         return req['file'], '', ''
-    products = " + ".join(spec_label(s) for s in req['specs'])
+    products = " + ".join(spec_label(s) for s in st.session_state.get('loaded_specs') or req['specs'])
     t0, t1 = req['trange']
     when = f"{t0[:16]} – {t1[11:16] if t0[:10] == t1[:10] else t1[:16]}"
     return products, f"TH{req['probe'].upper()}", when
 
 
+def _too_large(sp: dict, start, end) -> str:
+    """Why a product is not loaded over [start, end] because of its size, or ''."""
+    seconds = (end - start).total_seconds()
+    if seconds > MAX_DAYS * 86400:
+        return (f"{spec_label(sp)}: {seconds / 86400:.0f} days is more than the {MAX_DAYS} days this app loads at "
+                "once. Check the dates or choose a shorter interval.")
+    n = expected_samples(sp, seconds)
+    if n > MAX_SAMPLES:
+        return (f"{spec_label(sp)}: about {n:,.0f} samples, more than the {MAX_SAMPLES:,} this app handles. "
+                "Choose a shorter interval or a lower rate.")
+    return ""
+
+
 def _run_load(req: dict) -> list:
     """Load every product of a request into the session. Returns the errors."""
     import pandas as pd
-    datasets, errors = {}, []
+    results, errors = [], []
     trange = tuple(req['trange'])
-    seconds = (pd.Timestamp(trange[1]) - pd.Timestamp(trange[0])).total_seconds()
     with _timed("Download", st.session_state.get("perf_telemetry", False)):
         for sp in req['specs']:
-            if expected_samples(sp, seconds) > MAX_SAMPLES:
-                errors.append(f"{spec_label(sp)}: about {expected_samples(sp, seconds):,.0f} samples, more than "
-                              f"the {MAX_SAMPLES:,} this app handles; choose a shorter interval")
+            if problem := _too_large(sp, pd.Timestamp(trange[0]), pd.Timestamp(trange[1])):
+                errors.append(problem)
                 continue
             try:
                 loaded = load_product(sp['inst'], sp['rate'], req['probe'], trange, req['coord'],
@@ -240,17 +256,25 @@ def _run_load(req: dict) -> list:
             except Exception as e:
                 errors.append(f"{spec_label(sp)}: {e}")
                 continue
-            for k, df in loaded.items():
-                key = k
-                while key in datasets:
-                    key += "'"
-                datasets[key] = df
-    if not datasets:
+            for k in [k for k, df in loaded.items() if not np.isfinite(df.to_numpy(dtype=np.float64)).any()]:
+                errors.append(f"{spec_label(sp)}: {k.lower()} has no valid values in this interval")
+                loaded = {name: df for name, df in loaded.items() if name != k}
+            if loaded:
+                results.append((sp, loaded))
+    if not results:
         return errors or ["no data"]
+    # The same quantity at two data rates: name each by its rate
+    names = [k for _, loaded in results for k in loaded]
+    datasets = {}
+    for sp, loaded in results:
+        rate = rate_label(sp['inst'], sp['rate']).split(',')[0].lower()
+        for k, df in loaded.items():
+            datasets[f"{k} ({rate})" if names.count(k) > 1 else k] = df
     st.session_state.data = datasets
     st.session_state.data_loaded = True
     st.session_state.subsample_cache = {}
     st.session_state.load_warnings = errors
+    st.session_state.loaded_specs = [sp for sp, _ in results]
     st.session_state.download_info = {'probe': req['probe'], 'trange': list(trange), 'coord': req['coord']}
     st.session_state.request = {k: (list(v) if k == 'trange' else v) for k, v in req.items()}
     return errors
@@ -348,10 +372,10 @@ def view_mission_modal():
         <table class="mission-table">
             <thead><tr><th>Instrument</th><th>Measures</th><th>Survey</th><th>Fast survey, burst</th></tr></thead>
             <tbody>
-                <tr><td>FGM</td><td>DC magnetic field</td><td>3 s spin fit, 4 /s</td><td>128 /s</td></tr>
+                <tr><td>FGM</td><td>DC magnetic field</td><td>spin fit (3 to 4 s), 4 /s</td><td>128 /s</td></tr>
                 <tr><td>SCM</td><td>AC magnetic field, waves</td><td></td><td>8 /s, 128 /s, 8192 /s</td></tr>
-                <tr><td>EFI</td><td>Electric field</td><td>3 s spin fit</td><td>8 /s, 128 /s, 8192 /s</td></tr>
-                <tr><td>ESA</td><td>Ion and electron moments and energy spectra, eV to about 30 keV</td><td>3 s reduced</td><td>full and burst distributions</td></tr>
+                <tr><td>EFI</td><td>Electric field</td><td>spin fit (3 to 4 s)</td><td>8 /s, 128 /s, 8192 /s</td></tr>
+                <tr><td>ESA</td><td>Ion and electron moments and energy spectra, eV to about 30 keV</td><td>reduced, every spin</td><td>full and burst distributions</td></tr>
                 <tr><td>STATE</td><td>Position</td><td>1 min</td><td></td></tr>
             </tbody>
         </table>
@@ -408,49 +432,55 @@ APP_LEDE = (
 )
 
 INSTRUMENT_DESC = {
-    'fgm': "DC magnetic field vector. Spin fit every 3 s and low rate 4 samples/s through each orbit, "
+    'fgm': "DC magnetic field vector. Spin fit every 3 to 4 s and low rate 4 samples/s through each orbit, "
            "high rate 128 samples/s in burst intervals.",
     'scm': "AC magnetic field waveforms in nT. Fast survey 8 samples/s in each orbit's science zone, particle "
            "burst 128 and wave burst 8192 samples/s in short triggered intervals.",
-    'efi': "Electric field vector, with the spin-axis component from E·B = 0. Spin fit every 3 s, fast survey "
+    'efi': "Electric field vector, with the spin-axis component from E·B = 0. Spin fit every 3 to 4 s, fast survey "
            "8 samples/s, burst 128 and 8192 samples/s.",
     'esa': "Ion and electron moments (density, velocity, temperature) and omnidirectional energy spectra, "
-           "one per 3 s spin.",
+           "one per spin (3 s, about 4 s on ARTEMIS).",
     'state': "Probe position from the definitive orbit, one per minute.",
 }
 
 RATE_HELP = {
-    'fgm': "Spin fit: 3 s, the whole orbit. Low rate: 4 samples/s, most of each orbit. High rate: 128 samples/s, "
+    'fgm': "Spin fit: one per spin (3 to 4 s), the whole orbit. Low rate: 4 samples/s, most of each orbit. High rate: 128 samples/s, "
            "burst intervals only.",
     'scm': "Fast survey: 8 samples/s. Particle burst: 128 samples/s. Wave burst: 8192 samples/s, a few seconds "
            "at a time.",
-    'efi': "Spin fit: 3 s. Fast survey: 8 samples/s. Particle burst: 128 samples/s. Wave burst: 8192 samples/s.",
+    'efi': "Spin fit: one per spin (3 to 4 s). Fast survey: 8 samples/s. Particle burst: 128 samples/s. Wave burst: 8192 samples/s.",
     'esa': "Reduced: moments from reduced distributions, every spin, the whole orbit. Full: full distributions, "
            "every spin in fast survey, less often otherwise. Burst: every spin in burst intervals only.",
 }
 
-# Starting points with data on every instrument (checked)
+# Starting points where FGM and ESA, ion velocity included, have data (checked)
 EXAMPLE_EVENTS = [
-    ("Substorm onset in the near-Earth tail, THEMIS D (Angelopoulos et al. 2008)", 'd',
-     "2008-02-26 04:00:00", "2008-02-26 05:00:00",
-     [{'inst': 'fgm', 'rate': 'fgl', 'species': ''}, {'inst': 'esa', 'rate': 'r', 'species': 'ie'}]),
-    ("Solar wind upstream of the Moon, ARTEMIS P2 (THEMIS C)", 'c',
-     "2015-01-20 12:00:00", "2015-01-20 14:00:00",
-     [{'inst': 'fgm', 'rate': 'fgs', 'species': ''}, {'inst': 'esa', 'rate': 'r', 'species': 'ie'}]),
+    ("Substorm onset in the near-Earth tail, THEMIS D, 26 February 2008 (Angelopoulos et al. 2008)", 'd',
+     "2008-02-26 04:00:00", "2008-02-26 05:00:00"),
+    ("Solar wind upstream of the Moon, ARTEMIS P2 (THEMIS C), 20 January 2015", 'c',
+     "2015-01-20 04:00:00", "2015-01-20 06:00:00"),
 ]
 
 
 def _use_example():
+    """Fill in the probe and the time range of an example; the chosen products stay as they are."""
+    from datetime import datetime
     choice = st.session_state.get("example_event")
-    for name, probe, t0, t1, specs in EXAMPLE_EVENTS:
+    for name, probe, t0, t1 in EXAMPLE_EVENTS:
         if name == choice:
-            _set_form({'probe': probe, 'trange': [t0, t1], 'coord': st.session_state.get('coord', 'gse'),
-                       'specs': specs})
+            a, b = datetime.strptime(t0, _FMT), datetime.strptime(t1, _FMT)
+            st.session_state["probe"] = probe
+            st.session_state["start_date"], st.session_state["start_time"] = a.date(), a.time()
+            st.session_state["end_date"], st.session_state["end_time"] = b.date(), b.time()
     st.session_state["example_event"] = None
 
 
 def _sync_end_date():
-    st.session_state["end_date"] = st.session_state["start_date"]
+    """A window within one day moves with its start date. A longer one keeps the end date the
+    user chose, unless that would fall before the start."""
+    start, end = st.session_state["start_date"], st.session_state["end_date"]
+    if end < start or end == st.session_state.get("_last_start_date"):
+        st.session_state["end_date"] = start
 
 
 def _step(number: int, title: str):
@@ -468,6 +498,8 @@ def _time_range_inputs(prefix: str = ""):
     t2.time_input("Start Time (UTC)", key=f"{prefix}start_time", step=60)
     t3.date_input("End Date", key=f"{prefix}end_date", min_value=MISSION_START, max_value=today, format="YYYY-MM-DD")
     t4.time_input("End Time (UTC)", key=f"{prefix}end_time", step=60)
+    if not prefix:
+        st.session_state["_last_start_date"] = st.session_state["start_date"]
     return (datetime.combine(st.session_state[f"{prefix}start_date"], st.session_state[f"{prefix}start_time"]),
             datetime.combine(st.session_state[f"{prefix}end_date"], st.session_state[f"{prefix}end_time"]))
 
@@ -487,13 +519,17 @@ def _remove_spec(i: int):
 @st.cache_data(show_spinner=False, ttl=6 * 3600, max_entries=64)
 def _coverage(inst: str, probe: str, day: str) -> dict:
     from themis_data import day_coverage
-    return day_coverage(inst, probe, day)
+    cov = day_coverage(inst, probe, day)
+    if not cov:      # raised, not returned, so that a failed download is not cached as "no data"
+        raise LookupError(f"No {INSTRUMENTS[inst].short} data found for TH{probe.upper()} on {day}, or the data "
+                          "server did not answer")
+    return cov
 
 
-def _pick_burst_interval():
+def _pick_burst_interval(table_key: str):
     """Table row picked: put that interval into the time range and switch to its data rate."""
     from datetime import timedelta
-    sel = st.session_state.get("burst_table")
+    sel = st.session_state.get(table_key)
     rows = sel.selection.rows if sel else []
     table = st.session_state.get("_burst_rows")
     if not rows or table is None:
@@ -521,6 +557,7 @@ def _rate_kind(inst: str, rate: str) -> str:
 def _render_availability(start, end, probe: str, inst_key: str, rate: str):
     """When each data rate of the instrument has data on the start date, read from that day's
     file, with every fast-survey and burst stretch listed so one can be picked."""
+    from functools import partial
     import pandas as pd
     import plotly.graph_objects as go
     from plots import PLOTLY_CONFIG
@@ -542,14 +579,20 @@ def _render_availability(start, end, probe: str, inst_key: str, rate: str):
                 want.add((inst_key, probe, day))
                 st.rerun()
             return
-        with st.spinner(f"Reading the {inst.short} file of {day}"):
-            try:
-                cov = _coverage(inst_key, probe, day)
-            except Exception as e:
-                st.caption(f"Could not read the {day} file: {e}")
-                return
+        # A failed read is remembered for this session only, and only until the user tries again
+        failed = st.session_state.setdefault("_coverage_failed", {})
+        cov = None
+        if (inst_key, probe, day) not in failed:
+            with st.spinner(f"Reading the {inst.short} file of {day}"):
+                try:
+                    cov = _coverage(inst_key, probe, day)
+                except Exception as e:
+                    failed[(inst_key, probe, day)] = str(e)
         if not cov:
-            st.caption(f"No {inst.short} data for TH{probe.upper()} on this day. Try another day or probe.")
+            st.caption(f"{failed[(inst_key, probe, day)]}. Try another day or probe, or try again.")
+            if st.button("Try Again", key=f"cov_again_{inst_key}_{probe}_{day}"):
+                failed.pop((inst_key, probe, day), None)
+                st.rerun()
             return
         fig = go.Figure()
         lanes = []
@@ -573,7 +616,7 @@ def _render_availability(start, end, probe: str, inst_key: str, rate: str):
                        tickfont=dict(color='black'), showgrid=True, gridcolor='#E5E5E5'),
             yaxis=dict(categoryorder='array', categoryarray=lanes[::-1], showline=True, linecolor='black',
                        mirror=True, tickfont=dict(color='black')))
-        st.plotly_chart(fig, width="stretch", config=PLOTLY_CONFIG)
+        st.plotly_chart(fig, width="stretch", config={**PLOTLY_CONFIG, 'displayModeBar': False})
         st.caption("Bars show when each data rate has data: grey survey, blue fast survey, green burst. "
                    "Shaded: the chosen window.")
         picks = [(a, b, r) for r in inst.rates if r in cov and _rate_kind(inst_key, r) != 'survey'
@@ -589,7 +632,9 @@ def _render_availability(start, end, probe: str, inst_key: str, rate: str):
             'Data Rate': [rate_label(inst_key, r) for _, _, r in picks],
         })
         st.session_state["_burst_rows"] = picks
-        st.dataframe(table, hide_index=True, width="stretch", key="burst_table", on_select=_pick_burst_interval,
+        table_key = f"burst_table_{inst_key}_{probe}_{day}"
+        st.dataframe(table, hide_index=True, width="stretch", key=table_key,
+                     on_select=partial(_pick_burst_interval, table_key),
                      selection_mode="single-row", height=min(35 * (len(table) + 1) + 3, 320))
         st.caption("Pick a row to fill in that interval and its data rate")
 
@@ -644,9 +689,9 @@ def render_themis_form():
 
     # --- 3. Time range ---------------------------------------------------------
     _step(3, "Time Range")
-    st.selectbox("Known Events", [e[0] for e in EXAMPLE_EVENTS], index=None, key="example_event",
-                 placeholder="Start from a published event (optional)", on_change=_use_example,
-                 label_visibility="collapsed")
+    st.selectbox("Example Events", [e[0] for e in EXAMPLE_EVENTS], index=None, key="example_event",
+                 placeholder="Start from an example event (optional): fills in the probe and the time range",
+                 on_change=_use_example, label_visibility="collapsed")
     start, end = _time_range_inputs()
     specs = extras + ([spec] if spec not in extras else [])
     seconds = (end - start).total_seconds()
@@ -654,11 +699,7 @@ def render_themis_form():
     if seconds <= 0:
         st.error("The end must be after the start")
     else:
-        for sp in specs:
-            n = expected_samples(sp, seconds)
-            if n > MAX_SAMPLES:
-                problems.append(f"{spec_label(sp)}: about {n:,.0f} samples in {_duration_text(start, end)}, more than "
-                                f"{MAX_SAMPLES:,}. Choose a shorter interval or a lower rate.")
+        problems = [msg for sp in specs if (msg := _too_large(sp, start, end))]
         notes = [f"Duration {_duration_text(start, end)}"]
         days, cached = 0, 0
         for sp in specs:
@@ -669,7 +710,7 @@ def render_themis_form():
                          + (", all in the local cache" if cached == days else
                             f", {days - cached} to download" if cached else ", to download"))
         if _rate_kind(inst_key, rate) == 'burst':
-            notes.append("burst data exist only in the intervals listed below")
+            notes.append("burst data exist only in short intervals, see the availability below")
         st.caption(", ".join(notes))
         for p in problems:
             st.warning(p)
@@ -681,7 +722,7 @@ def render_themis_form():
         with st.spinner("Loading THEMIS data with PySPEDAS"):
             errors = _run_load(new)
         if st.session_state.get('request') == new:
-            st.session_state["extra_products"] = specs[:-1]
+            st.session_state["extra_products"] = [sp for sp in specs if sp != spec]
             _go('ts')
         else:
             st.error("Nothing could be loaded. " + "; ".join(errors))
@@ -692,8 +733,9 @@ def render_themis_form():
 _PROBE_COLORS = {'a': '#d62728', 'b': '#e6a100', 'c': '#2ca02c', 'd': '#1f77b4', 'e': '#9467bd'}
 
 
-@st.cache_data(show_spinner=False, ttl=6 * 3600, max_entries=16)
 def _orbit_tracks(probes: tuple, trange: tuple, coord: str) -> dict:
+    """{probe: positions, or the reason they are missing}. Only load_product caches, so a
+    failed download is tried again."""
     out = {}
     for p in probes:
         try:
@@ -720,22 +762,27 @@ def render_orbit_form():
         st.session_state.setdefault(k, v)
     start, end = _time_range_inputs("orb_")
     days = (end - start).total_seconds() / 86400
-    st.caption("The tail probes of the first years had orbits of 1, 2 and 4 days; the ARTEMIS probes take about "
-               "a month to circle the Earth with the Moon. Up to 31 days.")
+    st.caption("In the tail seasons of 2008 and 2009 the probes had orbits of 1, 2 and 4 days; the ARTEMIS probes "
+               "take about a month to circle the Earth with the Moon. Up to 31 days.")
+    if days <= 0:
+        st.error("The end must be after the start")
+    elif days > 31:
+        st.warning(f"The interval is {days:.0f} days long. Choose at most 31 days.")
+    if not probes:
+        st.caption("Pick at least one probe")
     go_ = st.button("Plot Orbits", type="primary", width="stretch", disabled=not (0 < days <= 31) or not probes)
     if go_:
-        st.session_state["orb_request"] = (tuple(probes), (start.strftime(_FMT), end.strftime(_FMT)), coord.lower(),
-                                           plane)
+        st.session_state["orb_request"] = (tuple(probes), (start.strftime(_FMT), end.strftime(_FMT)), coord.lower())
     req = st.session_state.get("orb_request")
     if not req:
         return
-    probes_, trange, crd, plane_ = req
+    probes_, trange, crd = req
     with st.spinner("Loading STATE positions"):
         tracks = _orbit_tracks(probes_, trange, crd)
     ax = {'X': 0, 'Y': 1, 'Z': 2}
-    h, v = ax[plane_[0]], ax[plane_[1]]
+    h, v = ax[plane[0]], ax[plane[1]]
     fig = go.Figure()
-    if plane_ in ('XY', 'XZ'):       # nominal boundaries, P_dyn 2 nPa and B_z 0
+    if plane in ('XY', 'XZ'):       # nominal boundaries, P_dyn 2 nPa and B_z 0
         th = np.linspace(-np.radians(150), np.radians(150), 400)
         r_mp = shue_magnetopause(np.abs(th), 2.0, 0.0)
         fig.add_trace(go.Scatter(x=r_mp * np.cos(th), y=r_mp * np.sin(th), mode='lines', name='Magnetopause, nominal',
@@ -763,8 +810,8 @@ def render_orbit_form():
         fig.add_layout_image(source=earth, xref='x', yref='y', x=0, y=0, sizex=2, sizey=2, xanchor='center',
                              yanchor='middle', sizing='stretch', layer='above')
     t0, t1 = trange
-    lab_style(fig, height=640, xtitle=f"{plane_[0]} {crd.upper()} [R<sub>E</sub>]",
-              ytitle=f"{plane_[1]} {crd.upper()} [R<sub>E</sub>]", title=f"THEMIS orbits | {t0[:16]} – {t1[:16]}")
+    lab_style(fig, height=640, xtitle=f"{plane[0]} {crd.upper()} [R<sub>E</sub>]",
+              ytitle=f"{plane[1]} {crd.upper()} [R<sub>E</sub>]", title=f"THEMIS orbits | {t0[:16]} – {t1[:16]}")
     xr = [span, -span] if h == 0 else [-span, span]
     fig.update_xaxes(range=xr, scaleanchor='y', scaleratio=1, constrain='domain')
     fig.update_yaxes(range=[-span, span], constrain='domain')
@@ -809,6 +856,8 @@ def render_upload_form():
         st.session_state.data = {n: found[n] for n in picked}
         st.session_state.data_loaded = True
         st.session_state.subsample_cache = {}
+        st.session_state.load_warnings = []
+        st.session_state.loaded_specs = []
         st.session_state.download_info = {'probe': '', 'trange': None, 'file': up.name}
         st.session_state.request = {'file': up.name, 'specs': [], 'probe': '', 'trange': ['', ''], 'coord': ''}
         _go('ts')
@@ -931,6 +980,8 @@ def render_sidebar() -> int:
                     with st.spinner("Loading"):
                         _shift_request(+1)
                     st.rerun()
+            if missing := st.session_state.get('load_warnings'):
+                st.caption("Not loaded: " + "; ".join(missing))
             if err := st.session_state.pop('sidebar_error', None):
                 st.caption(f"Could not load that window: {err}")
             if st.button("New Request", width="stretch", help="Back to the data form, filled in with this request"):
@@ -975,6 +1026,11 @@ def render_sidebar() -> int:
 # ============================================================================
 
 _MAGNITUDES = ('bt', 'et', 'vt', 't')
+
+
+def _is_magnitude(df, col) -> bool:
+    """The magnitude column of a vector (a scalar temperature is also called T)."""
+    return df.attrs.get('kind') == 'vector' and str(col).lower() in _MAGNITUDES
 
 
 def _probe_of(df, info) -> str:
@@ -1045,6 +1101,31 @@ def _var_label(df, col) -> str:
     return f"trace of {df.attrs.get('label') or 'the vector'}" if col == "Trace" else _col_name(col)
 
 
+def _clamp_state(key: str, lo: float, hi: float):
+    """Keep a value typed earlier inside the limits of the data now loaded."""
+    if key in st.session_state and st.session_state[key] is not None:
+        st.session_state[key] = min(max(st.session_state[key], lo), hi)
+
+
+def _tau_range_slider(col, label: str, key: str, tau, default: tuple, help: str, purpose: str):
+    """Slider for a range of log10 lags. Its limits follow the lags: a range chosen earlier is kept
+    inside them, rounded to the slider step (a value off the step grid or outside the limits makes
+    the slider ignore it). Returns (low, high) in log10 seconds."""
+    lo_d, hi_d = float(np.log10(tau[0])), float(np.log10(tau[-1]))
+    snap = lambda x: round(round(x / 0.05) * 0.05, 2)
+    lo, hi = snap(lo_d), snap(hi_d)
+    if hi - lo < 0.1:
+        col.caption(f"Too few lags to choose a range: {purpose} uses all of them. Raise the largest lag or load a "
+                    "longer interval.")
+        return lo_d, hi_d
+    first = tuple(min(max(snap(x), lo), hi) for x in default)
+    if key in st.session_state:
+        a, b = (min(max(snap(x), lo), hi) for x in st.session_state[key])
+        st.session_state[key] = (a, b) if b - a >= 0.05 else first
+        return col.slider(label, lo, hi, step=0.05, key=key, help=help)
+    return col.slider(label, lo, hi, first, step=0.05, key=key, help=help)
+
+
 def _subsampled(key, df, subsample_pts):
     cache_key = f"{key}_{subsample_pts}_{len(df)}"
     cache = st.session_state.setdefault('subsample_cache', {})
@@ -1086,12 +1167,15 @@ def _line_panel(key, df, subsample_pts):
             color = '#000000'
         else:
             color = COMPONENT_COLORS[i % 3]
-        name = f"|{df.attrs.get('label', '')}|" if str(c).lower() in _MAGNITUDES else str(c)
+        if _is_magnitude(df, c):
+            name = f"|{df.attrs.get('label', '')}|"
+        else:       # ni, Te: the column itself is only N or T, for ions and electrons alike
+            name = str(df.attrs.get('label') or c) if scalar and i == 0 else str(c)
         traces.append((name, plot_df.index, plot_df[c].to_numpy(), color))
     coord, unit = df.attrs.get('coord', ''), df.attrs.get('unit', '')
     return {'kind': 'lines', 'traces': traces,
             'ytitle': f"{key}{f' {coord}' if coord else ''}" + (f"<br>[{unit}]" if unit else ""),
-            'log': key.endswith(('density', 'temperature'))}
+            'log': key.split(' (')[0].endswith(('density', 'temperature'))}
 
 
 def _spectrogram_panel(key, df):
@@ -1150,7 +1234,7 @@ def render_summary_analysis(datasets: dict, info: dict, subsample_pts: int):
     from physics import data_quality, correlation_time
     st.markdown("### Interval Summary")
     valid = _valid(datasets)
-    st.markdown("#### Data coverage")
+    st.markdown("#### Data Coverage")
     rows = []
     for k, df in valid.items():
         q = data_quality(df.index.values)
@@ -1166,7 +1250,7 @@ def render_summary_analysis(datasets: dict, info: dict, subsample_pts: int):
 
     vectors = {k: df for k, df in _lines(valid).items() if len(_components(df)) == 3 and k != 'Position'}
     if vectors:
-        st.markdown("#### Fluctuations of vector fields")
+        st.markdown("#### Fluctuations of Vector Fields")
         rows = []
         for k, df in vectors.items():
             v = df[_components(df)].to_numpy(dtype=np.float64)
@@ -1184,15 +1268,15 @@ def render_summary_analysis(datasets: dict, info: dict, subsample_pts: int):
             half = len(v) // 2
             drift = float(np.linalg.norm(v[:half].mean(axis=0) - v[half:].mean(axis=0)) / db) if db else float('nan')
             unit = _unit_of(k, df)
-            rows.append({'Dataset': k, 'Mean |⟨V⟩|': f"{b0:.4g} {unit}", 'δ RMS': f"{db:.4g} {unit}",
-                         'δ / |⟨V⟩|': f"{db / b0:.3g}" if b0 else "n/a",
+            rows.append({'Dataset': k, 'Mean |⟨x⟩|': f"{b0:.4g} {unit}", 'δ RMS': f"{db:.4g} {unit}",
+                         'δ / |⟨x⟩|': f"{db / b0:.3g}" if b0 else "n/a",
                          'Variance ratios λ₁/λ₂, λ₂/λ₃': f"{eig[2] / eig[1]:.2g}, {eig[1] / eig[0]:.2g}",
                          'Min. variance vs mean': f"{ang:.0f}°",
                          'τ_c': f"{tau_c:.3g} s" if np.isfinite(tau_c) else "> interval",
                          'T / τ_c': f"{len(v) * dt / tau_c:.0f}" if np.isfinite(tau_c) else "< 1",
                          'Mean drift / δ': f"{drift:.2f}"})
         st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
-        st.caption("δ RMS = √(trace of the covariance). Variance ratios come from the covariance eigenvalues "
+        st.caption("x is the vector of each dataset. δ RMS = √(trace of the covariance). Variance ratios come from the covariance eigenvalues "
                    "λ₁ ≥ λ₂ ≥ λ₃ (minimum variance analysis); the angle is between the minimum-variance direction "
                    "and the mean. τ_c: correlation time (autocorrelation 1/e). T/τ_c counts independent samples. "
                    "Mean drift / δ compares the means of the two halves; above about 0.5 the interval is not "
@@ -1212,7 +1296,7 @@ def render_summary_analysis(datasets: dict, info: dict, subsample_pts: int):
             f = x[np.isfinite(x)]
             if len(f) < 4:
                 continue
-            rows.append({'Dataset': k, 'Variable': f"|{df.attrs.get('label', '')}|" if str(c).lower() in _MAGNITUDES
+            rows.append({'Dataset': k, 'Variable': f"|{df.attrs.get('label', '')}|" if _is_magnitude(df, c)
                          else str(c), 'Unit': _unit_of(k, df), 'Mean': f"{f.mean():.4g}", 'σ': f"{f.std(ddof=1):.4g}",
                          'Min': f"{f.min():.4g}", 'Max': f"{f.max():.4g}", 'Skewness': f"{sst.skew(f):.2f}",
                          'Flatness': f"{sst.kurtosis(f, fisher=False):.2f}",
@@ -1334,7 +1418,8 @@ def _psd_of(df, col):
     for c in (_components(df) if col == "Trace" else [col]):
         r = cached_psd(df[c].values, t, 0.0)
         total = r if total is None else type(r)(total.frequencies, total.power + r.power,
-                                               total.sampling_frequency, total.nperseg)
+                                               total.sampling_frequency, total.nperseg,
+                                               n_segments=total.n_segments)
     return total
 
 
@@ -1407,15 +1492,15 @@ def render_psd_analysis(datasets: dict, info: dict, subsample_pts: int):
     f_corr = _corr_freq(df, col)
 
     c1, c2, c3 = st.columns([2, 1, 1], vertical_alignment="bottom")
-    mode = c1.segmented_control("Spectral ranges", ["Automatic", "Manual", "Target Index", "None"],
+    mode = c1.segmented_control("Spectral Ranges", ["Automatic", "Manual", "Target Index", "None"],
                                 default="Automatic", key="psd_fit_mode") or "None"
-    refs = c2.checkbox("Reference slopes", key="psd_refs", help="−5/3 and −8/3 guide lines")
-    mark = c3.checkbox("Mark plasma scales", value=True, key="pp_mark")
+    refs = c2.checkbox("Reference Slopes", key="psd_refs", help="−5/3 and −8/3 guide lines")
+    mark = c3.checkbox("Mark Plasma Scales", value=True, key="pp_mark")
 
     ranges = []
     if mode == "Automatic":
         a1, a2, a3 = st.columns(3)
-        k = a1.number_input("Up to N ranges", 1, 5, 4, key="psd_nranges",
+        k = a1.number_input("Up to N Ranges", 1, 5, 4, key="psd_nranges",
                             help="The best number up to N is chosen by the Bayesian information criterion")
         lo_txt = a2.text_input("Fit from [Hz]", "", key="psd_auto_lo", placeholder=f"{f_lo_data:.3g}")
         hi_txt = a3.text_input("Fit to [Hz]", "", key="psd_auto_hi", placeholder=f"{f_hi_data:.3g}",
@@ -1423,23 +1508,30 @@ def render_psd_analysis(datasets: dict, info: dict, subsample_pts: int):
         try:
             ranges = spectral_breaks(f, p, max_ranges=int(k), f_lo=float(lo_txt) if lo_txt.strip() else None,
                                      f_hi=float(hi_txt) if hi_txt.strip() else None)
-        except ValueError as e:
-            st.error(f"Fit range: {e}")
+            if not ranges:
+                st.error("No spectrum between these frequencies")
+        except ValueError:
+            st.error("The fit limits must be numbers, in Hz")
     elif mode == "Manual":
         auto = spectral_breaks(f, p, max_ranges=3)
         default = ", ".join(f"{b:.3g}" for b in [auto[0][0]] + [r[1] for r in auto]) if auto else ""
         txt = st.text_input("Range boundaries [Hz]", default, key="psd_bounds",
                             help="Comma-separated frequencies; each pair of neighbours is one range.")
         try:
-            b = [x for x in _parse_freqs(txt) if f_lo_data <= x <= f_hi_data]
+            typed = _parse_freqs(txt)
+            b = [x for x in typed if f_lo_data * 0.99 <= x <= f_hi_data * 1.01]
+            if len(b) < len(typed):
+                st.warning(f"Outside the spectrum ({f_lo_data:.3g} to {f_hi_data:.3g} Hz) and not used: "
+                           + ", ".join(f"{x:g} Hz" for x in typed if x not in b))
             if len(b) < 2:
                 st.error(f"Give at least two frequencies between {f_lo_data:.3g} and {f_hi_data:.3g} Hz")
             ranges = list(zip(b[:-1], b[1:]))
         except ValueError:
             st.error("Boundaries must be numbers separated by commas")
     elif mode == "Target Index":
-        alpha_t = st.number_input("Target spectral index α", -6.0, 0.0, -5 / 3, 0.1, format="%.2f",
-                                  key="psd_target_alpha", help="Finds the widest range whose local slope stays near this value")
+        alpha_t = st.number_input("Target Spectral Index α", -6.0, 0.0, -5 / 3, 0.1, format="%.2f",
+                                  key="psd_target_alpha", help="Finds the widest range, at least 0.3 decades, whose fitted "
+                                                                "index is within 0.1 of this value")
         try:
             lo, hi, _ = find_target_alpha_range(f, p, alpha_t)
             ranges = [(float(lo), float(hi))]
@@ -1450,7 +1542,8 @@ def render_psd_analysis(datasets: dict, info: dict, subsample_pts: int):
     for lo, hi in ranges:
         try:
             a, err, amp = fit_range(f, p, lo, hi)
-        except ValueError:
+        except ValueError as e:
+            st.warning(f"Not fitted, {lo:.3g} to {hi:.3g} Hz: {e}")
             continue
         fits.append(dict(lo=lo, hi=hi, alpha=a, err=err, amp=amp))
     for i, fit in enumerate(fits):
@@ -1498,11 +1591,9 @@ def render_psd_analysis(datasets: dict, info: dict, subsample_pts: int):
         if mode != "Target Index":
             st.caption(_RANGE_RULES + ("" if ion_f else " Compute the plasma parameters to name the ranges: without "
                                        "the ion and electron scales they are only numbered."))
-    n = int(np.isfinite(df[comps[0] if col == "Trace" else col].values).sum())
-    n_seg = max(1, int((n - psd.nperseg) / (psd.nperseg / 2)) + 1) if n > psd.nperseg else 1
     st.markdown(f"<div class='psd-details'><b>Spectrum details.</b> {_dataset_line(key, df, info)}"
                 f"{f', {coord}' if coord else ''}<br>Welch (1967) method: Hann window, {psd.nperseg:,}-sample "
-                f"segments overlapping by half, about {n_seg:,} segments averaged, sampling "
+                f"segments overlapping by half, {psd.n_segments:,} averaged, sampling "
                 f"{psd.sampling_frequency:.4g} Hz, resolution Δf = {psd.sampling_frequency / psd.nperseg:.3g} Hz, "
                 f"{f_lo_data:.3g} to {f_hi_data:.3g} Hz</div>", unsafe_allow_html=True)
     if df.attrs.get('label') == 'B' and len(comps) == 3:
@@ -1545,7 +1636,7 @@ def _render_anisotropy(df, comps, info, plasma, psd, scales, probe, coord):
     c2.caption("Fluctuations about the interval mean field ⟨B⟩. σ²⊥/σ²∥ is 2 for isotropic fluctuations and ≫ 2 "
                "for transverse, Alfvénic ones. The compressibility is near 0 for incompressible, Alfvénic "
                "fluctuations and rises with compressive content. " + note)
-    if not st.toggle("Anisotropy spectrum", key="psd_aniso", help="Power across and along ⟨B⟩ against frequency"):
+    if not st.toggle("Anisotropy Spectrum", key="psd_aniso", help="Power across and along ⟨B⟩ against frequency"):
         return
     e_par, e1, e2 = field_aligned(values)
     t = df.index.values.astype('datetime64[ns]')
@@ -1621,12 +1712,18 @@ def render_wavelet_analysis(datasets: dict, info: dict, subsample_pts: int):
     dt = dt0 * factor
     duration = len(values) * dt
     f_nyq = 0.5 / dt
+    if len(values) < 32:
+        st.error(f"Only {len(values)} samples: the wavelet transform needs at least 32. Load a longer interval or a "
+                 "higher data rate.")
+        return
     o1, o2, o3, o4 = st.columns(4)
-    f_lo = o1.number_input("Lowest frequency [Hz]", value=float(f"{max(2 / duration, 4 / duration):.3g}"),
+    _clamp_state(f"wav_flo_{key}", float(f"{1 / duration:.3g}"), float(f_nyq))
+    _clamp_state(f"wav_fhi_{key}", 0.0, float(f_nyq))
+    f_lo = o1.number_input("Lowest Frequency [Hz]", value=float(f"{4 / duration:.3g}"),
                            min_value=float(f"{1 / duration:.3g}"), format="%.4g", key=f"wav_flo_{key}")
-    f_hi = o2.number_input("Highest frequency [Hz]", value=float(f"{f_nyq * 0.8:.3g}"), max_value=float(f_nyq),
+    f_hi = o2.number_input("Highest Frequency [Hz]", value=float(f"{f_nyq * 0.8:.3g}"), max_value=float(f_nyq),
                            format="%.4g", key=f"wav_fhi_{key}")
-    normalize = o3.checkbox("Relative to mean", key="wav_norm",
+    normalize = o3.checkbox("Relative to Mean", key="wav_norm",
                             help="Divide each frequency by its time average, so short wave bursts stand out")
     mark = o4.checkbox("Mark f_ci, f_LH, f_ce", value=True, key="wav_mark")
     if f_hi <= f_lo:
@@ -1655,9 +1752,9 @@ def render_wavelet_analysis(datasets: dict, info: dict, subsample_pts: int):
         st.caption("Frequencies f_ci, f_LH and f_ce need the plasma parameters of this interval.")
         _compute_plasma_button(info, "pp_compute_wav")
     plot_df = _subsampled(key, df, min(subsample_pts, 20_000))
-    series_cols = [c for c in df.columns if c in cols or str(c).lower() in _MAGNITUDES]
-    series = [(f"|{df.attrs.get('label', '')}|" if str(c).lower() in _MAGNITUDES else str(c), plot_df[c],
-               '#000000' if str(c).lower() in _MAGNITUDES else COMPONENT_COLORS[i % 3])
+    series_cols = [c for c in df.columns if c in cols or _is_magnitude(df, c)]
+    series = [(f"|{df.attrs.get('label', '')}|" if _is_magnitude(df, c) else str(c), plot_df[c],
+               '#000000' if _is_magnitude(df, c) else COMPONENT_COLORS[i % 3])
               for i, c in enumerate(series_cols)]
     probe = _probe_of(df, info)
     coord = df.attrs.get('coord', '') if df.attrs.get('kind') == 'vector' else ''
@@ -1696,7 +1793,7 @@ def _turbulence_intensity(df, col, s: dict) -> list:
         if len(v) > 3:
             b0 = float(np.linalg.norm(v.mean(axis=0)))
             db = float(np.sqrt(np.sum(v.var(axis=0, ddof=1))))
-            rows.append((f"Ti of the vector {comps[0][:-1] or 'X'} (all components)",
+            rows.append((f"Ti of the vector {df.attrs.get('label') or ''} (all components)",
                          f"{100 * db / b0:.3g} %" if b0 > 0.2 * db else "undefined: mean field close to zero"))
     return rows
 
@@ -1745,7 +1842,9 @@ def render_pdf_analysis(datasets: dict, info: dict, subsample_pts: int):
     unit = _unit_of(key, df)
     if quantity == "Increments":
         raw = _on_grid(df, [col])[1][:, 0]
-        lag = st.slider("Lag τ (samples)", 1, max(2, min(len(raw) // 10, 5000)), 1, key="pdf_lag")
+        max_lag = max(2, min(len(raw) // 10, 5000))
+        _clamp_state("pdf_lag", 1, max_lag)
+        lag = st.slider("Lag τ (samples)", 1, max_lag, 1, key="pdf_lag")
         st.caption(f"τ = {lag * dt:.4g} s")
         x = raw[lag:] - raw[:-lag]
         name = f"δ{_col_name(col)}(τ)"
@@ -1798,7 +1897,7 @@ def render_pdf_analysis(datasets: dict, info: dict, subsample_pts: int):
         _show(auto_legend(fig, width=760), "pdf")
     with right:
         with st.container(border=True):
-            st.markdown("##### Statistical summary")
+            st.markdown("##### Statistical Summary")
             try:
                 s = _ext_stats(np.ascontiguousarray(x), dt)
                 extra = _turbulence_intensity(df, col, s) if quantity == "Values" else None
@@ -1845,7 +1944,12 @@ def render_sf_analysis(datasets: dict, info: dict, subsample_pts: int):
                        format_func=lambda v: "Vector (all components)" if v == "Vector" else _col_name(v))
     dt = _cadence(df)
     n = len(df)
-    max_s = c3.number_input("Largest lag [s]", min_value=float(f"{10 * dt:.3g}"), max_value=float(f"{n * dt / 2:.4g}"),
+    if n < 50:
+        st.error(f"Only {n} samples: structure functions need at least 50. Load a longer interval or a higher data "
+                 "rate.")
+        return
+    _clamp_state(f"sf_max_{key}", float(f"{10 * dt:.3g}"), float(f"{n * dt / 2:.4g}"))
+    max_s = c3.number_input("Largest Lag [s]", min_value=float(f"{10 * dt:.3g}"), max_value=float(f"{n * dt / 2:.4g}"),
                             value=float(f"{n * dt / 5:.3g}"), format="%.4g", key=f"sf_max_{key}")
     cols = comps if col == "Vector" else [col]
     values = np.ascontiguousarray(_on_grid(df, cols)[1])
@@ -1881,12 +1985,14 @@ def render_sf_analysis(datasets: dict, info: dict, subsample_pts: int):
         fig.update_yaxes(dtick=None)
         _show(auto_legend(fig, width=600), "kurtosis")
 
-    st.markdown("#### Scaling exponents ζ<sub>p</sub>", unsafe_allow_html=True)
+    st.markdown("#### Scaling Exponents ζ<sub>p</sub>", unsafe_allow_html=True)
     lo_d, hi_d = float(np.log10(tau[0])), float(np.log10(tau[-1]))
     f1, f2 = st.columns([3, 1])
-    rng = f1.slider("Fit range log₁₀ τ [s]", lo_d, hi_d, (lo_d + 0.2 * (hi_d - lo_d), lo_d + 0.7 * (hi_d - lo_d)),
-                    step=0.05, key=f"sf_rng_{key}_{col}")
-    ess = f2.checkbox("Extended self-similarity", key="sf_ess",
+    rng = _tau_range_slider(f1, "Fit Range log₁₀ τ [s]", f"sf_rng_{key}_{col}", tau,
+                            (lo_d + 0.2 * (hi_d - lo_d), lo_d + 0.7 * (hi_d - lo_d)), purpose="the fit",
+                            help="Lags used for ζ_p. Set it to the inertial range of your interval; the default is "
+                                 "only the middle of the plotted lags.")
+    ess = f2.checkbox("Extended Self-Similarity", key="sf_ess",
                       help="Fit S_p against S_3 instead of τ (Benzi et al. 1993); widens the usable range")
     zeta = scaling_exponents(tau, sf, orders, (10 ** rng[0], 10 ** rng[1]), ess=ess)
     pz = np.array(orders, dtype=float)
@@ -2006,7 +2112,7 @@ def render_cascade_analysis(datasets: dict, info: dict, subsample_pts: int):
         st.markdown(f"<p class='lede'>The third-order law of Politano and Pouquet (1998) gives the rate at which energy "
                     f"flows through the inertial range. It needs the ion velocity and density with the magnetic field, "
                     f"so this loads the ESA ion moments and FGM data of TH{probe.upper()} for the loaded interval. "
-                    f"ESA moments come every spin (3 s), so the rate reaches down to lags of a few spins.</p>",
+                    f"ESA moments come every spin (3 to 4 s), so the rate reaches down to lags of a few spins.</p>",
                     unsafe_allow_html=True)
         if st.button("Compute Cascade Rate", type="primary", key="cascade_go"):
             try:
@@ -2026,6 +2132,7 @@ def render_cascade_analysis(datasets: dict, info: dict, subsample_pts: int):
     nsamp = int(np.isfinite(v[:, 0]).sum())
     dur = nsamp * dt
     c1, c2 = st.columns([1, 2])
+    _clamp_state(f"cas_max_{key}", float(f"{10 * dt:.3g}"), float(f"{len(v) * dt / 2:.4g}"))
     max_s = c1.number_input("Largest Lag [s]", min_value=float(f"{10 * dt:.3g}"), max_value=float(f"{len(v) * dt / 2:.4g}"),
                             value=float(f"{len(v) * dt / 4:.3g}"), format="%.4g", key=f"cas_max_{key}")
     lags, res = _cascade(np.ascontiguousarray(v), np.ascontiguousarray(b_a), dt, max(2, int(max_s / dt)))
@@ -2042,24 +2149,9 @@ def render_cascade_analysis(datasets: dict, info: dict, subsample_pts: int):
         else (lo_d + 0.3 * (hi_d - lo_d), lo_d + 0.7 * (hi_d - lo_d))
     if dflt[1] - dflt[0] < 0.1:
         dflt = (lo_d + 0.3 * (hi_d - lo_d), lo_d + 0.7 * (hi_d - lo_d))
-    # The lag range changes with the largest lag: keep a range chosen earlier inside it, rounded to the
-    # slider step (a value off the step grid or outside the bounds makes the slider ignore it)
-    snap = lambda x: round(round(x / 0.05) * 0.05, 2)
-    lo_s, hi_s = snap(lo_d), snap(hi_d)
-    if hi_s - lo_s < 0.1:
-        rng = (lo_d, hi_d)
-        c2.caption("Too few lags to choose a range: ε is averaged over all of them. Raise the largest lag or "
-                   "load a longer interval.")
-    else:
-        rk = f"cas_rng_{key}"
-        if rk in st.session_state:
-            a, b = (min(max(snap(x), lo_s), hi_s) for x in st.session_state[rk])
-            st.session_state[rk] = (a, b) if b - a >= 0.05 else (snap(dflt[0]), snap(dflt[1]))
-        rng = c2.slider("Average Over log₁₀ τ [s]", lo_s, hi_s, step=0.05, key=rk,
-                        **({} if rk in st.session_state else {'value': (min(max(snap(dflt[0]), lo_s), hi_s),
-                                                                         min(max(snap(dflt[1]), lo_s), hi_s))}),
-                        help="Lags averaged for ε, shaded in the plot. Defaults to the inertial range, from the "
-                             "ion scale to the correlation time.")
+    rng = _tau_range_slider(c2, "Average Over log₁₀ τ [s]", f"cas_rng_{key}", tau, dflt, purpose="the mean ε",
+                            help="Lags averaged for ε, shaded in the plot. Defaults to the inertial range, from the "
+                                 "ion scale to the correlation time.")
     sel = (tau >= 10 ** rng[0] * 0.999) & (tau <= 10 ** rng[1] * 1.001) & np.isfinite(res['eps'])
 
     fig = go.Figure()
@@ -2149,12 +2241,15 @@ The angle brackets average over the whole interval or over a moving window. PVI 
     dt = _cadence(df)
     comps = _components(df)
     max_lag = max(2, min(len(df) // 10, int(round(10.0 / dt)) if dt > 0 else 100))
+    _clamp_state("pvi_lag", 1, max_lag)
     lag = c2.number_input("Lag τ (samples)", 1, max_lag, 1, key="pvi_lag")
     threshold = c3.number_input("Threshold θ", 0.5, 20.0, 3.0, 0.5, key="pvi_theta")
-    avg = c4.selectbox("Average over", ["Whole Interval", "Moving Window"], key="pvi_avg")
+    avg = c4.selectbox("Average Over", ["Whole Interval", "Moving Window"], key="pvi_avg")
     window = None
     if avg == "Moving Window":
-        win_s = st.number_input("Window [s]", min_value=float(f"{50 * dt:.3g}"),
+        lo_w, hi_w = float(f"{50 * dt:.3g}"), max(float(f"{50 * dt:.3g}"), float(f"{len(df) * dt:.4g}"))
+        _clamp_state("pvi_win", lo_w, hi_w)
+        win_s = st.number_input("Window [s]", min_value=lo_w, max_value=hi_w,
                                 value=float(f"{max(50 * dt, len(df) * dt / 10):.3g}"), format="%.4g", key="pvi_win",
                                 help="Should span many correlation times (Greco et al. 2018)")
         window = int(win_s / dt)
@@ -2189,7 +2284,7 @@ The angle brackets average over the whole interval or over a moving window. PVI 
                "follows χ²₃/3, so PVI > 3 would occur in only about 0.0006 % of samples. K(τ) = ⟨ΔB_i⁴⟩/⟨ΔB_i²⟩², "
                f"averaged over the components, is 3 for Gaussian increments. {_dataset_line(key, df, info)}")
     if events:
-        st.markdown("#### Strongest events")
+        st.markdown("#### Strongest Events")
         st.dataframe(pd.DataFrame({
             'Peak time (UTC)': pd.to_datetime([e['time'] for e in events]).strftime('%Y-%m-%d %H:%M:%S.%f').str[:-3],
             'Peak PVI': [f"{e['peak']:.2f}" for e in events],
@@ -2226,10 +2321,10 @@ def _overview_loader(name: str, probe: str, fast: bool, tr: tuple):
         for s, who in (('i', 'Ion'), ('e', 'Electron')):
             try:
                 out[who] = load_product('esa', esa, probe, tr, 'gse', s)[f"{who} {name.lower()}"]
-            except Exception:
-                pass
-        if not out:
-            raise ValueError(f"no ESA {name.lower()} in this interval")
+            except Exception as e:
+                out[f"{who} error"] = str(e)
+        if not any(who in out for who in ('Ion', 'Electron')):
+            raise ValueError("; ".join(out.values()))
         return out
     who = 'Ion' if name.startswith('Ion') else 'Electron'
     d = load_product('esa', esa, probe, tr, 'gse', who[0].lower())
@@ -2250,6 +2345,9 @@ def _overview_data(probe: str, fast: bool, trange: tuple, panels: tuple):
                 store[name] = ('error', str(e))
         status, value = store[name]
         if status == 'ok':
+            if isinstance(value, dict):
+                errors += [f"{name}, {k[:-6].lower()}s: {v}" for k, v in value.items() if k.endswith(' error')]
+                value = {k: v for k, v in value.items() if not k.endswith(' error')}
             out[name] = value
         else:
             errors.append(f"{name}: {value}")
@@ -2266,7 +2364,7 @@ def render_overview(datasets: dict, info: dict, subsample_pts: int):
     probes = list(PROBES)
     probe = c1.selectbox("Probe", probes, index=probes.index(info['probe']), key="ov_probe", format_func=PROBES.get)
     res = c2.segmented_control("Resolution", ["Survey", "Fast Survey"], default="Survey", key="ov_res",
-                               help="Survey: FGM spin fit, EFI spin fit and ESA reduced moments, every 3 s, the whole "
+                               help="Survey: FGM spin fit, EFI spin fit and ESA reduced moments, every spin, the whole "
                                     "orbit. Fast survey: FGM 4/s, EFI 8/s and ESA full-distribution moments, only in "
                                     "each orbit's science zone.") or "Survey"
     panels = st.pills("Panels", _OVERVIEW_PANELS, selection_mode="multi", default=_OVERVIEW_DEFAULT, key="ov_panels")
@@ -2314,6 +2412,9 @@ def render_overview(datasets: dict, info: dict, subsample_pts: int):
             out.append(_spectrogram_panel(who, d))
     for e in errors:
         st.warning(f"Not loaded: {e}")
+    if errors and st.button("Try Again", key="ov_again"):
+        st.session_state.pop('overview_cache', None)
+        st.rerun()
     if not out:
         return
     st.plotly_chart(plot_stack(out, title=_interval_title(probe.upper(), "Overview", '', first_index)),

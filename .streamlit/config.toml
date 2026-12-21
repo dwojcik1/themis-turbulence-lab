@@ -6,7 +6,7 @@ secondaryBackgroundColor = "#19191b"
 textColor = "#ededed"
 
 [server]
-maxUploadSize = 800
+maxUploadSize = 200
 maxMessageSize = 800
 enableStaticServing = true
 
