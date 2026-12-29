@@ -1,13 +1,9 @@
 """
 themis_data.py - THEMIS and ARTEMIS data through PySPEDAS
 ==========================================================
-A small catalogue of the level 2 products the turbulence pages use, and one
-loader that turns them into pandas DataFrames on a UTC time index.
-
-PySPEDAS downloads the CDF files from the THEMIS data server at UC Berkeley
-(themis.ssl.berkeley.edu) and keeps them in a local file cache. It is called
-with notplot=True, so nothing goes into the global tplot store and concurrent
-Streamlit sessions do not see each other's variables.
+The products the pages use, and a loader that turns them into DataFrames on a UTC index. PySPEDAS downloads the
+CDF files from themis.ssl.berkeley.edu into a local cache. It runs with notplot=True, so sessions do not see each
+other's variables.
 """
 
 import os
@@ -67,7 +63,7 @@ INSTRUMENTS = {
         {'efs': 1 / 3, 'eff': 8, 'efp': 128, 'efw': 8192},
         note='E with E·B = 0 used to fill the spin-axis component (the dot0 product).'),
     'esa': Instrument(
-        'ESA', 'Electrostatic analyser: moments and energy spectra',
+        'ESA', 'Electrostatic analyzer: moments and energy spectra',
         {'r': 'Reduced, 3 to 4 s', 'f': 'Full distribution', 'b': 'Burst, 3 to 4 s'},
         {'r': 1 / 3, 'f': 1 / 3, 'b': 1 / 3}, species=True,
         note='Ground-computed moments: density, velocity, temperature and the omnidirectional energy flux.'),
@@ -142,10 +138,8 @@ def _vector(df: pd.DataFrame, sym: str) -> pd.DataFrame:
 def _energy_spectra(entry: dict, t0: pd.Timestamp, t1: pd.Timestamp):
     """ESA energy spectra in [t0, t1], or None without data.
 
-    ESA switches between energy tables during a day (24 or 32 ion channels, for example), so the
-    energies are those of the spectra inside the interval. When the table changes within it, the
-    spectra taken with the other tables are interpolated (log flux against log energy) onto the
-    most common one, and attrs['tables'] says how many there were."""
+    ESA switches between energy tables during a day. Spectra taken with another table than the most common one in
+    the interval are interpolated onto it (log flux against log energy); attrs['tables'] counts the tables."""
     t = _epoch(entry['x'])
     keep = (t >= t0.value) & (t <= t1.value)
     if not keep.any():

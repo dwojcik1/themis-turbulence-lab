@@ -1,158 +1,60 @@
 """
-physics.py - Turbulence Analysis Engine
-========================================
-Pure mathematical functions for spectral analysis, statistics, and turbulence.
+physics.py - Analysis
+=====================
+Spectra, wavelets, statistics, increments, phase coherence, cascade rate, plasma parameters, boundary models.
+Nothing here is cached: streamlit_app.py caches the results with the data hashed.
 """
 
-import numpy as np
-from typing import Tuple, Dict, Optional
 from dataclasses import dataclass
-import streamlit as st
+from typing import Dict, Optional, Tuple
+
+import numpy as np
 
 
 @dataclass
 class PSDResult:
-    """Container for Power Spectral Density results."""
     frequencies: np.ndarray
     power: np.ndarray
     sampling_frequency: float
     nperseg: int
-    method: str = 'welch'
-    n_segments: int = 0      # half-overlapping windows averaged, over all data blocks
+    n_segments: int      # half-overlapping windows averaged, over all blocks
 
 
-@dataclass
-class PDFResult:
-    """Container for Probability Density Function results."""
-    bin_centers: np.ndarray
-    density: np.ndarray
-    bin_edges: np.ndarray
-    n_samples: int
-    n_bins: int
+def compute_psd_welch(data: np.ndarray, times: np.ndarray) -> PSDResult:
+    """Welch spectrum of a series with datetime64 times.
 
-
-# Not cached here: callers cache with the data hashed (see streamlit_app.py).
-# st.cache_data skips '_'-prefixed arguments, so caching this function
-# returned one input's result for every other input.
-def compute_psd_welch(
-    _data: np.ndarray,
-    _time_data: np.ndarray,
-    fs_override: Optional[float] = None,
-    nperseg: Optional[int] = None,
-    noverlap: Optional[int] = None,
-    window: str = 'hann',
-    detrend: str = 'linear',
-    scaling: str = 'density'
-) -> PSDResult:
-    """
-    Compute PSD for spacecraft data. Data gaps split the series into blocks; the blocks'
-    spectra are averaged, each weighted by its number of windows, so that every window
-    counts the same however the gaps fall.
-    """
-    # 1. Clean NaNs (Basic cleanup) and keep time aligned
+    Gaps split the series into blocks. Their spectra are averaged, weighted by the number of windows in each, so
+    every window counts the same however the gaps fall."""
     from scipy import signal
-    data = np.asarray(_data).reshape(-1)
-    time_data = np.asarray(_time_data).reshape(-1)
-    n = min(len(data), len(time_data))
-    data = data[:n]
-    time_data = time_data[:n]
-
-    if np.issubdtype(time_data.dtype, np.datetime64):
-        time_valid = ~np.isnat(time_data)
-    else:
-        time_valid = np.isfinite(time_data.astype(float))
-
-    mask = np.isfinite(data) & time_valid
-    clean_data = data[mask]
-    clean_time = time_data[mask]
-
-    if len(clean_data) < 16:
-        raise ValueError("Insufficient data points.")
-
-    # 2. Robust Sampling Frequency (Median Diff)
-    # in Space Physics, always use median to ignore gaps/jitter
-    if np.issubdtype(clean_time.dtype, np.datetime64):
-        dt_array = np.diff(clean_time).astype('timedelta64[ns]').astype(float) / 1e9
-    else:
-        dt_array = np.diff(clean_time.astype(float))
-    dt_array = dt_array[dt_array > 0]
-    if len(dt_array) == 0:
-        raise ValueError("Invalid time cadence.")
-    dt_median = np.median(dt_array)
-    fs = fs_override if fs_override and fs_override > 0 else (1.0 / dt_median)
-    
-    # 3. Gap Handling: Identify continuous segments
-    # Define a gap threshold (e.g., 1.5x the sampling rate)
-    gap_indices = np.where(dt_array > 1.5 * dt_median)[0]
-    
-    # Create slices for start/end of valid blocks
-    segment_slices = []
-    start_idx = 0
-    for gap_idx in gap_indices:
-        end_idx = gap_idx + 1  # +1 because diff is shorter by 1
-        segment_slices.append(slice(start_idx, end_idx))
-        start_idx = end_idx
-    segment_slices.append(slice(start_idx, len(clean_data)))  # Last segment
-    
-    # 4. Set nperseg based on the longest segment (or user input)
-    # We want a consistent frequency binning for all segments
-    if nperseg is None:
-        lengths = [s.stop - s.start for s in segment_slices]
-        max_len = max(lengths)
-        nperseg = min(max_len // 4, 4096)
-        nperseg = max(nperseg, 64)  # Floor constraint
-    
-    if noverlap is None:
-        noverlap = nperseg // 2
-    
-    psd_list, n_windows = [], []
-    
-    # 5. Compute PSD for each valid segment
-    for sl in segment_slices:
-        segment_data = clean_data[sl]
-        
-        # Skip segments shorter than nperseg
-        if len(segment_data) < nperseg:
-            continue
-        
-        freqs, p_seg = signal.welch(
-            segment_data,
-            fs=fs,
-            window=window,
-            nperseg=nperseg,
-            noverlap=noverlap,
-            detrend=detrend,
-            scaling=scaling
-        )
-        psd_list.append(p_seg)
-        n_windows.append((len(segment_data) - noverlap) // (nperseg - noverlap))
-    
-    if not psd_list:
-        raise ValueError(f"No contiguous data segments were long enough for nperseg={nperseg}")
-    
-    # 6. Average the PSDs, weighted by the number of windows in each block
-    # Note: signal.welch returns same freq bins if fs and nperseg are constant
-    avg_power = np.average(psd_list, axis=0, weights=n_windows)
-    
-    return PSDResult(
-        frequencies=freqs,  # Frequencies are consistent across segments
-        power=avg_power,
-        sampling_frequency=fs,
-        nperseg=nperseg,
-        method='welch_multi_segment',
-        n_segments=int(sum(n_windows))
-    )
+    data, times = np.asarray(data).reshape(-1), np.asarray(times).reshape(-1)
+    ok = np.isfinite(data) & ~np.isnat(times)
+    data, times = data[ok], times[ok]
+    if len(data) < 16:
+        raise ValueError("fewer than 16 valid samples")
+    step = np.diff(times).astype('timedelta64[ns]').astype(float) / 1e9
+    dt = np.median(step[step > 0]) if (step > 0).any() else 0
+    if not dt:
+        raise ValueError("the times do not increase")
+    blocks = np.split(data, np.nonzero(step > 1.5 * dt)[0] + 1)
+    nperseg = max(min(max(map(len, blocks)) // 4, 16384), 64)
+    overlap = nperseg // 2
+    spectra, windows = [], []
+    for block in blocks:
+        if len(block) >= nperseg:
+            f, p = signal.welch(block, fs=1 / dt, window='hann', nperseg=nperseg, noverlap=overlap, detrend='linear')
+            spectra.append(p)
+            windows.append((len(block) - overlap) // (nperseg - overlap))
+    if not spectra:
+        raise ValueError(f"no stretch without gaps is {nperseg} samples long")
+    return PSDResult(f, np.average(spectra, axis=0, weights=windows), 1 / dt, nperseg, int(sum(windows)))
 
 
 def find_target_alpha_range(f: np.ndarray, p: np.ndarray, target_alpha: float = -5/3, tolerance: float = 0.1,
                             local_tolerance: float = 0.5, min_decades: float = 0.3) -> Tuple[float, float, float]:
     """Widest frequency range whose spectral index is target_alpha within the tolerance.
 
-    Works on the log-binned spectrum (20 bins per decade). A range qualifies when its fitted
-    slope is within `tolerance` of the target and the slope of every min_decades-wide stretch
-    inside it is within `local_tolerance`, so a range cannot straddle a spectral break.
-    Returns (f_min, f_max, fitted slope). Raises ValueError, naming the closest slope found,
-    when no range qualifies.
+    Every min_decades-wide stretch inside it must have a slope within local_tolerance, so a range cannot straddle
+    a break. Returns (f_min, f_max, slope); raises ValueError, naming the closest slope, when nothing qualifies.
     """
     x, y = log_bin_spectrum(f, p)
     m = max(4, int(round(min_decades * 20)) + 1)      # points in the shortest range
@@ -167,9 +69,7 @@ def find_target_alpha_range(f: np.ndarray, p: np.ndarray, target_alpha: float = 
     best = None
     for i in range(len(local)):
         for j in range(i + m, len(x) + 1):
-            if not good[j - m]:                       # the newest stretch leaves the tolerance
-                break
-            if not good[i]:
+            if not good[i] or not good[j - m]:
                 break
             a = slope(i, j)
             if abs(a - target_alpha) <= tolerance and (best is None or x[j - 1] - x[i] > best[1] - best[0]):
@@ -181,50 +81,12 @@ def find_target_alpha_range(f: np.ndarray, p: np.ndarray, target_alpha: float = 
     return float(10 ** best[0]), float(10 ** best[1]), best[2]
 
 
-@st.cache_data(show_spinner=False)
-def compute_pdf_robust(data_tuple: tuple, bins: int = 50) -> PDFResult:
-    """
-    Cached wrapper for PDF computation with strict shape validation.
-    Prevents broadcasting errors by ensuring bin_centers and density match.
-    """
-    data = np.asarray(data_tuple)
-    
-    # Handle singular or empty data
-    if len(data) == 0 or np.ptp(data) == 0:
-        empty = np.array([])
-        return PDFResult(
-            bin_centers=empty,
-            density=empty,
-            bin_edges=empty,
-            n_samples=len(data),
-            n_bins=bins
-        )
-
-    # 1. Define strict edges to guarantee basic shape consistency
-    min_val, max_val = data.min(), data.max()
-    # Expand slightly to cover endpoints robustly
-    bin_edges = np.linspace(min_val, max_val, bins + 1)
-    
-    # 2. Compute Histogram with fixed edges
-    hist, _ = np.histogram(data, bins=bin_edges, density=True)
-    
-    # 3. Calculate Centers
-    bin_centers = (bin_edges[:-1] + bin_edges[1:]) / 2
-    
-    # Final sanity check (should always pass with linspace)
-    if len(hist) != len(bin_centers):
-        min_len = min(len(hist), len(bin_centers))
-        hist = hist[:min_len]
-        bin_centers = bin_centers[:min_len]
-        bin_edges = bin_edges[:min_len+1]
-        
-    return PDFResult(
-        bin_centers=bin_centers,
-        density=hist,
-        bin_edges=bin_edges,
-        n_samples=len(data),
-        n_bins=len(hist)
-    )
+def histogram(x: np.ndarray, bins: int) -> Tuple[np.ndarray, np.ndarray, float]:
+    """Probability density in equal bins: (centers, density, bin width)."""
+    if len(x) == 0 or np.ptp(x) == 0:
+        return np.array([]), np.array([]), 0.0
+    density, edges = np.histogram(x, bins=bins, density=True)
+    return (edges[:-1] + edges[1:]) / 2, density, float(edges[1] - edges[0])
 
 
 # =============================================================================
@@ -243,11 +105,8 @@ def plasma_parameters(b_nt: float, n_i: float, n_e: float, t_i_ev: float, t_e_ev
                       v_kms: float) -> Dict[str, Tuple[float, str]]:
     """Characteristic plasma scales for a proton-electron plasma.
 
-    Inputs: |B| in nT, densities in cm^-3, scalar temperatures in eV, flow speed in km/s.
-    Thermal speed v_th = sqrt(2 k T / m). Gyroradius rho = v_th / Omega_c.
-    Taylor frequencies f = V / (2 pi L) map each length L onto the
-    spacecraft-frame frequency axis of a spectrum (valid when V >> V_A).
-    Returns {name: (value, unit)}.
+    |B| in nT, densities in cm^-3, temperatures in eV, flow speed in km/s. v_th = sqrt(2kT/m), rho = v_th/Omega_c,
+    Taylor frequencies f = V/(2 pi L), valid when V >> V_A. Returns {name: (value, unit)}.
     """
     b = b_nt * 1e-9
     ni, ne = n_i * 1e6, n_e * 1e6
@@ -295,23 +154,23 @@ def plasma_parameters(b_nt: float, n_i: float, n_e: float, t_i_ev: float, t_e_ev
 # KERNEL DENSITY ESTIMATE WITH A CHOICE OF KERNEL
 # =============================================================================
 
+KERNELS = {'gaussian': 'Gaussian', 'epanechnikov': 'Epanechnikov', 'uniform': 'Uniform (Boxcar)',
+           'triangular': 'Triangular', 'cosine': 'Cosine', 'exponential': 'Exponential (Laplace)'}
+
+# Half-width (compact kernels) or scale that gives each kernel the standard deviation 1
+_KERNEL_WIDTH = {'gaussian': 1.0, 'epanechnikov': 5 ** 0.5, 'uniform': 3 ** 0.5, 'triangular': 6 ** 0.5,
+                 'cosine': (1 - 8 / np.pi ** 2) ** -0.5, 'exponential': 0.5 ** 0.5}
+
+
 def _kernel(name: str, u: np.ndarray) -> np.ndarray:
-    """Kernel shapes in the scikit-learn convention: bandwidth h is the support half-width
-    (compact kernels) or the scale (Gaussian, exponential)."""
-    a = np.abs(u)
+    """Kernel of standard deviation 1, not normalised."""
+    a = np.abs(u) / _KERNEL_WIDTH[name]
     if name == 'gaussian':
-        return np.exp(-0.5 * u * u)
-    if name == 'tophat':
-        return (a < 1).astype(float)
-    if name == 'epanechnikov':
-        return np.clip(1 - u * u, 0, None)
+        return np.exp(-0.5 * a * a)
     if name == 'exponential':
         return np.exp(-a)
-    if name == 'linear':
-        return np.clip(1 - a, 0, None)
-    if name == 'cosine':
-        return np.where(a < 1, np.cos(np.pi * u / 2), 0.0)
-    raise ValueError(f"unknown kernel {name}")
+    inside = {'uniform': 1.0, 'epanechnikov': 1 - a * a, 'triangular': 1 - a, 'cosine': np.cos(np.pi * a / 2)}[name]
+    return np.where(a < 1, inside, 0.0)
 
 
 def silverman_bandwidth(x: np.ndarray) -> float:
@@ -324,35 +183,29 @@ def silverman_bandwidth(x: np.ndarray) -> float:
     return 0.9 * s * len(x) ** (-0.2)
 
 
-def kde_binned(data: np.ndarray, kernel: str = 'gaussian', bw_scale: float = 1.0,
-               n_points: int = 512) -> Tuple[np.ndarray, np.ndarray, float]:
-    """Kernel density estimate on a grid, by linear binning and convolution.
+def kde_binned(data: np.ndarray, kernel: str = 'gaussian', bw_scale: float = 1.0) -> Tuple[np.ndarray, np.ndarray, float]:
+    """Kernel density estimate of every sample, by linear binning and convolution: (x, density, h).
 
-    Uses every sample (no subsampling), cost O(n + G log G). Returns (x, density, h).
-    """
+    h is the standard deviation of the kernel, whatever its shape, so all kernels smooth equally."""
     x = np.asarray(data, dtype=np.float64)
     x = x[np.isfinite(x)]
     if len(x) < 2 or np.ptp(x) == 0:
         return np.array([]), np.array([]), 0.0
     h = silverman_bandwidth(x) * bw_scale
-    reach = 4 * h if kernel in ('gaussian', 'exponential') else h
-    if kernel == 'exponential':
-        reach = 8 * h
+    reach = {'gaussian': 5, 'exponential': 10}.get(kernel, 1.0) * _KERNEL_WIDTH[kernel] * h
     lo, hi = x.min() - reach, x.max() + reach
+    n_points = int(np.clip(np.ceil(8 * (hi - lo) / h), 512, 1 << 14))      # heavy tails need a fine grid
     grid = np.linspace(lo, hi, n_points)
     dx = grid[1] - grid[0]
-    # Linear binning: each sample shares its weight between the two nearest nodes
-    pos = (x - lo) / dx
+    pos = (x - lo) / dx              # each sample shares its weight between the two nearest nodes
     i = np.clip(np.floor(pos).astype(int), 0, n_points - 2)
     w = pos - i
     counts = np.bincount(i, 1 - w, n_points) + np.bincount(i + 1, w, n_points)
-    m = int(np.ceil(reach / dx))
-    k = _kernel(kernel, np.arange(-m, m + 1) * dx / h)
+    m = min(int(np.ceil(reach / dx)), (n_points - 1) // 2)
     from scipy.signal import fftconvolve
-    dens = fftconvolve(counts, k, mode='same')
-    dens = np.clip(dens, 0, None)
-    area = dens.sum() * dx
-    return grid, dens / area if area > 0 else dens, h
+    dens = fftconvolve(counts, _kernel(kernel, np.arange(-m, m + 1) * dx / h), mode='same')
+    dens[dens < 1e-12 * dens.max()] = 0           # rounding of the FFT
+    return grid, dens / (dens.sum() * dx), h
 
 
 # =============================================================================
@@ -446,10 +299,8 @@ def data_quality(index: np.ndarray) -> Dict[str, float]:
 def pvi_series(vectors: np.ndarray, lag: int, window: Optional[int] = None) -> Tuple[np.ndarray, float]:
     """Partial variance of increments (Greco et al. 2008, 2018).
 
-    PVI(t, tau) = |dB(t, tau)| / sqrt(<|dB(t, tau)|^2>),  dB = B(t + tau) - B(t).
-    The average <...> is over the whole interval (window=None) or over a centred
-    moving window of `window` increments, which should span many correlation times.
-    Returns (pvi, rms) with rms the global RMS increment.
+    PVI = |dB| / sqrt(<|dB|^2>), dB = B(t + tau) - B(t), averaged over the whole interval or over a centered window
+    of that many increments. Returns (pvi, RMS increment of the interval).
     """
     v = np.asarray(vectors, dtype=np.float64)
     if v.ndim == 1:
@@ -496,11 +347,8 @@ def structure_functions(vectors: np.ndarray, lags: np.ndarray, orders=(1, 2, 3, 
                         max_samples: int = 2_000_000) -> Dict[str, np.ndarray]:
     """Structure functions and scale-dependent kurtosis of a (N, ncomp) series.
 
-    S_p(tau) = <|dB(tau)|^p> with |dB| the magnitude of the vector increment.
-    K(tau)   = <dB_i^4> / <dB_i^2>^2 for each component, averaged over components
-               (Gaussian 3; the usual intermittency measure, e.g. Chasapis et al. 2017).
-    Long series are averaged over every k-th increment so each lag uses at most
-    max_samples increments (all increments are still a valid, unbiased sample).
+    S_p = <|dB|^p> with |dB| the magnitude of the vector increment; K = <dB_i^4>/<dB_i^2>^2 per component and
+    averaged (Gaussian 3). Long series use every k-th increment, at most max_samples per lag.
     """
     v = np.asarray(vectors, dtype=np.float64)
     if v.ndim == 1:
@@ -582,10 +430,8 @@ def longest_block(values: np.ndarray, max_fill: int = 3) -> Tuple[np.ndarray, in
 def close_series(x: np.ndarray, order: Optional[int]) -> np.ndarray:
     """Subtract a polynomial fit (None: nothing) and make the series close on itself.
 
-    The first and last point are chosen at nearly the same level, trimming at most 2 % of the
-    series, and the straight line that joins them is subtracted. Without the trimming the line
-    between two noisy end points would be a trend of its own. The length returned is even and
-    suits a fast Fourier transform."""
+    At most 2 % is trimmed so that both ends are at nearly the same level, and the line that joins them is
+    subtracted. The length returned is even and suits a fast Fourier transform."""
     from scipy.fft import prev_fast_len
     x = np.asarray(x, dtype=np.float64)
     if order is not None:
@@ -605,17 +451,10 @@ def phase_coherence(x: np.ndarray, lags: np.ndarray, n_copies: int = 100, detren
 
         C(τ) = (S_PRS − S_ORG) / (S_PRS − S_PCS),   S(τ) = ⟨|x(t + τ) − x(t)|⟩
 
-    ORG is the series, PRS its mean over n_copies copies with the same Fourier amplitudes and random
-    phases, PCS the copy with all phases equal. 0: random phases, 1: fully aligned phases.
-
-    The Fourier phases describe a periodic series. A jump between the last and the first point of
-    an interval is itself a phase-aligned structure, and in steep spectra it alone gives C of 0.4 to
-    0.8 for a signal with random phases. close_series removes the jump, which brings that to zero.
-    C can leave the range 0 to 1 at the largest lags, where S_PCS is no longer the shortest path.
-
-    Returns C, the band [lo, hi] that holds 95 % of the random-phase copies, and err, their standard
-    deviation in units of C. Lags where err exceeds max_error (few independent increments, or
-    S_PRS ≈ S_PCS) are NaN.
+    ORG is the series, PRS the mean of copies with the same amplitudes and random phases, PCS the copy with all
+    phases equal. A jump between the ends of the series would alone give C of 0.4 to 0.8, so close_series removes it.
+    Returns C, the band [lo, hi] of 95 % of the copies and err, their standard deviation; lags with err above
+    max_error are NaN.
     """
     from scipy import fft
     x = close_series(x, detrend)
@@ -652,9 +491,6 @@ def phase_coherence(x: np.ndarray, lags: np.ndarray, n_copies: int = 100, detren
 # ENERGY CASCADE RATE AND ANISOTROPY
 # =============================================================================
 
-_MU0 = 4e-7 * np.pi
-
-
 def alfven_units(b_nt: np.ndarray, n_cm3: float) -> np.ndarray:
     """Magnetic field in velocity units, b = B / sqrt(mu0 rho), km/s, with rho = n m_p."""
     return np.asarray(b_nt, dtype=np.float64) * 1e-9 / np.sqrt(_MU0 * n_cm3 * 1e6 * _MP) / 1e3
@@ -664,15 +500,9 @@ def cascade_rate(v_kms: np.ndarray, b_kms: np.ndarray, lags: np.ndarray, dt: flo
                  max_samples: int = 2_000_000) -> Dict[str, np.ndarray]:
     """Energy cascade rate from the Politano and Pouquet (1998) third-order law.
 
-    With the Elsasser fields z± = v ± b (b in Alfvén units) the isotropic law for
-    homogeneous incompressible MHD turbulence reads
-        Y±(ℓ) = ⟨δz∓_ℓ |δz±|²⟩ = −(4/3) ε± ℓ,
-    δ the increment over the separation ℓ and δz_ℓ its component along ℓ. With Taylor's
-    hypothesis a time lag τ samples ℓ = −U τ along the mean flow U, so
-        ε± = 3 ⟨(δz∓ · Û) |δz±|²⟩ / (4 U τ),   ε = (ε+ + ε−)/2,
-    positive for a direct cascade (Sorriso-Valvo et al. 2007; MacBride et al. 2008;
-    Bandyopadhyay et al. 2018). ε is in J kg⁻¹ s⁻¹ (m² s⁻³).
-    The standard error of each mean counts one independent sample per lag length.
+    Isotropic, incompressible MHD: ⟨δz∓_ℓ |δz±|²⟩ = −(4/3) ε± ℓ with z± = v ± b. A time lag τ samples ℓ = −Uτ along
+    the mean flow U, so ε± = 3⟨(δz∓·Û)|δz±|²⟩/(4Uτ) and ε = (ε⁺ + ε⁻)/2, positive for a direct cascade
+    (Sorriso-Valvo et al. 2007), in J kg⁻¹ s⁻¹. The standard error counts one independent sample per lag length.
     """
     v = np.asarray(v_kms, dtype=np.float64)
     b = np.asarray(b_kms, dtype=np.float64)
@@ -755,10 +585,8 @@ _FOURIER_FACTOR = 4 * np.pi / (MORLET_W0 + np.sqrt(2 + MORLET_W0 ** 2))   # peri
 def morlet_cwt_power(x: np.ndarray, dt: float, freqs: np.ndarray) -> np.ndarray:
     """Morlet wavelet power as a spectral density, shape (len(freqs), N), float32.
 
-    Torrence & Compo (1998) normalisation: each scale has unit energy, so for white
-    noise of variance s2 the mean |W|^2 is s2. Multiplying by 2 dt gives a one-sided
-    PSD in units^2/Hz that matches a Fourier (Welch) spectrum on average.
-    x: (N,) or (N, ncomp); components are summed (trace power). NaN are interpolated.
+    Normalized as in Torrence and Compo (1998) and multiplied by 2 dt, which matches a one-sided Welch spectrum on
+    average. x: (N,) or (N, ncomp); the power of the components is summed. NaN are interpolated.
     """
     x = np.asarray(x, dtype=np.float64)
     if x.ndim == 1:
@@ -832,28 +660,40 @@ def _sse(S, i, j):
     return max(0.0, syy - sy * sy / n - b * (sxy - sx * sy / n))
 
 
-def spectral_breaks(f: np.ndarray, p: np.ndarray, max_ranges: int = 4, min_decades: float = 0.35,
-                    min_slope_change: float = 0.3, f_lo: float = None, f_hi: float = None):
-    """Split a spectrum into contiguous, non-overlapping power-law ranges.
+def without_lines(f: np.ndarray, p: np.ndarray, factor: float = 6.0, half_width: float = 1.25):
+    """Spectrum without narrow lines, such as the spin tone and its harmonics.
 
-    The spectrum is log-binned (20 bins per decade), then the best split into k
-    straight lines (least squares in log-log) is found exactly by dynamic programming
-    for k = 1..max_ranges; k is chosen by the Bayesian information criterion. Each bin is
-    weighted by its number of spectral points (up to 30): the lowest bins hold one or two
-    points and scatter most, and unweighted they were often split off as a range. Adjacent
-    ranges whose slopes differ by less than min_slope_change are merged.
-    Returns a list of (f_start, f_end) in Hz.
+    A point is dropped when it exceeds factor times the median of its neighborhood [f/half_width,
+    f*half_width]. Below 20 frequency steps the neighborhood is too small to tell, so nothing is dropped."""
+    f, p = np.asarray(f, dtype=float), np.asarray(p, dtype=float)
+    keep = np.ones(len(f), dtype=bool)
+    lo, hi = np.searchsorted(f, f / half_width), np.searchsorted(f, f * half_width, side='right')
+    for i in np.nonzero(f >= 20 * (f[1] - f[0]))[0] if len(f) > 1 else ():
+        step = max(1, (hi[i] - lo[i]) // 200)         # 200 neighbors are enough for a median
+        keep[i] = p[i] <= factor * np.median(p[lo[i]:hi[i]:step])
+    return f[keep], p[keep]
+
+
+def spectral_breaks(f: np.ndarray, p: np.ndarray, max_ranges: int = 3, min_decades: float = 0.4,
+                    min_slope_change: float = 0.4, f_lo: float = None, f_hi: float = None):
+    """Split a spectrum into contiguous power-law ranges.
+
+    The best split of the log-binned spectrum into k straight lines is found by dynamic programming, k by the
+    Bayesian information criterion. Bins are weighted by their number of points (up to 30). Neighbors whose slopes
+    differ by less than min_slope_change are joined, and a break is moved to where its two lines cross, if that is
+    close. Returns [(f_start, f_end)] in Hz.
     """
     x, y, w = log_bin_spectrum(f, p, counts=True)
     sel = np.ones_like(x, dtype=bool)
     if f_lo:
-        sel &= x >= np.log10(f_lo)
+        sel &= x >= np.log10(f_lo) - 1e-9
     if f_hi:
-        sel &= x <= np.log10(f_hi)
+        sel &= x <= np.log10(f_hi) + 1e-9
     x, y, w = x[sel], y[sel], np.minimum(w[sel], 30.0)
     n = len(x)
+    ends = [f_lo or 0.0, f_hi or np.inf]
     if n < 8:
-        return [(10 ** x[0], 10 ** x[-1])] if n else []
+        return [(10 ** x[0], 10 ** x[-1])] if n > 1 else []
     min_pts = max(4, int(round(min_decades * 20)))
     S = _segment_cost(x, y, w / w.mean())
     INF = float('inf')
@@ -876,27 +716,27 @@ def spectral_breaks(f: np.ndarray, p: np.ndarray, max_ranges: int = 4, min_decad
                 cuts.append((i, j))
                 j = i
             best[k] = (cost[k][n], cuts[::-1])
+    if not best:
+        return [(max(10 ** x[0], ends[0]), min(10 ** x[-1], ends[1]))]
     bic = {k: n * np.log(max(c, 1e-12) / n) + 3 * k * np.log(n) for k, (c, _) in best.items()}
-    k_best = min(bic, key=bic.get)
-    segs = best[k_best][1]
+    segs = best[min(bic, key=bic.get)][1]
 
-    def slope(i, j):
-        return np.polyfit(x[i:j], y[i:j], 1)[0]
-    merged = True
-    while merged and len(segs) > 1:
-        merged = False
-        for a in range(len(segs) - 1):
-            if abs(slope(*segs[a]) - slope(*segs[a + 1])) < min_slope_change:
-                segs = segs[:a] + [(segs[a][0], segs[a + 1][1])] + segs[a + 2:]
-                merged = True
-                break
-    # Boundaries sit half-way between the last bin of one range and the first of the next
-    out = []
-    for a, (i, j) in enumerate(segs):
-        lo = x[i] if a == 0 else 0.5 * (x[i - 1] + x[i])
-        hi = x[j - 1] if a == len(segs) - 1 else 0.5 * (x[j - 1] + x[j])
-        out.append((10 ** lo, 10 ** hi))
-    return out
+    def line(i, j):
+        return np.polyfit(x[i:j], y[i:j], 1, w=np.sqrt(w[i:j]))
+    while len(segs) > 1:
+        change = [abs(line(*segs[a])[0] - line(*segs[a + 1])[0]) for a in range(len(segs) - 1)]
+        a = int(np.argmin(change))
+        if change[a] >= min_slope_change:
+            break
+        segs = segs[:a] + [(segs[a][0], segs[a + 1][1])] + segs[a + 2:]
+    edges = [x[0]]
+    for (i, j), (k, m) in zip(segs[:-1], segs[1:]):
+        cut = 0.5 * (x[j - 1] + x[k])
+        (s1, c1), (s2, c2) = line(i, j), line(k, m)
+        cross = (c2 - c1) / (s1 - s2)
+        edges.append(cross if abs(cross - cut) <= 0.15 else cut)
+    edges.append(x[-1])
+    return [(float(10 ** a), float(10 ** b)) for a, b in zip(edges[:-1], edges[1:])]
 
 
 def fit_range(f: np.ndarray, p: np.ndarray, lo: float, hi: float):
@@ -910,51 +750,89 @@ def fit_range(f: np.ndarray, p: np.ndarray, lo: float, hi: float):
     return float(r.slope), float(r.stderr), float(10 ** r.intercept)
 
 
+# Noise density of one component in pT/sqrt(Hz) at the given frequencies. FGM: 12 at 1 Hz in flight (Auster et
+# al. 2008), and close to that up to 64 Hz in quiet burst data. SCM: Roux et al. (2008), continued as 1/f below 10 Hz.
+INSTRUMENT_NOISE = {'FGM': ((0.1, 12.0), (64.0, 12.0)),
+                    'SCM': ((0.1, 76.0), (10.0, 0.76), (100.0, 0.08), (1000.0, 0.022), (4096.0, 0.022))}
+
+
+def noise_spectrum(instrument: str, f: np.ndarray, components: int = 1) -> Optional[np.ndarray]:
+    """Noise PSD of the instrument in nT^2/Hz for a variable summed over components, or None."""
+    if instrument not in INSTRUMENT_NOISE:
+        return None
+    fx, pt = np.array(INSTRUMENT_NOISE[instrument]).T
+    density = 10 ** np.interp(np.log10(np.asarray(f, dtype=float)), np.log10(fx), np.log10(pt)) * 1e-3
+    return components * density ** 2
+
+
+def noise_onset(f: np.ndarray, p: np.ndarray, noise: Optional[np.ndarray], factor: float = 3.0) -> float:
+    """Lowest frequency from which on the log-binned spectrum is below factor times the noise (inf: never).
+
+    Up to a quarter of the bins above it may stand out, such as interference lines."""
+    if noise is None:
+        return float('inf')
+    x, y = log_bin_spectrum(f, p)
+    below = y <= np.interp(x, np.log10(f), np.log10(noise)) + np.log10(factor)
+    rest = np.cumsum(below[::-1])[::-1] / np.arange(len(x), 0, -1)       # share of the bins from here on
+    start = np.nonzero(below & (rest >= 0.75))[0]
+    return float(10 ** x[start[0]]) if len(start) else float('inf')
+
+
+def fit_limits(f: np.ndarray, p: np.ndarray, f_nyquist: float, noise: Optional[np.ndarray] = None,
+               high_pass: bool = False) -> tuple:
+    """(lowest, highest, why the highest) frequency worth fitting.
+
+    The first two frequency steps hold too few periods. Averaging on board and aliasing distort the top of the
+    spectrum, so it ends at 0.75 of the Nyquist frequency, or where the instrument noise takes over. Search-coil data
+    are high-pass filtered (high_pass): the fit starts at the maximum of the spectrum."""
+    lo, hi, why = 3 * float(f[0]), 0.75 * f_nyquist, "0.75 of the Nyquist frequency"
+    if (start := noise_onset(f, p, noise)) < hi:
+        hi, why = start, "the instrument noise"
+    if high_pass:
+        x, y = log_bin_spectrum(f, p)
+        lo = max(lo, float(10 ** x[int(np.argmax(y))]))
+    if hi < 3 * lo:                       # nothing would be left
+        lo, hi, why = float(f[0]), float(f[-1]), "the end of the spectrum"
+    return max(lo, float(f[0])), min(hi, float(f[-1])), why
+
+
 # Typical spectral indices of the magnetic spectrum in each range, for the table
 RANGE_TYPICAL = {
-    "Energy-containing range": "≈ −1",
-    "Inertial range": "−5/3 to −3/2",
-    "Ion transition range": "steeper, often −3 to −4",
-    "Sub-ion (kinetic) range": "≈ −2.8",
-    "Electron transition": "steepening",
-    "Sub-electron range": "−3.5 to −4, or exponential",
-    "Instrument roll-off": "",
-    "Noise floor": "flattens",
+    "Energy-containing scales": "≈ −1",
+    "MHD scales": "−5/3 (solar wind), −1 to −5/3 (sheath), −1.5 to −2.2 (tail)",
+    "Ion transition": "−2 to −4",
+    "Sub-ion scales": "−2.4 to −3.3",
+    "Electron scales": "−3.5 to −4, or exponential",
 }
 
 
-def name_range(alpha: float, lo: float, hi: float, position: int, count: int,
-               f_corr: Optional[float] = None, ion_f: Optional[float] = None,
-               electron_f: Optional[float] = None, prev_alpha: Optional[float] = None,
-               f_nyquist: Optional[float] = None) -> str:
-    """Name a spectral range from where it sits against the characteristic frequencies.
+def ion_break_frequency(f_ci: float, f_rho_i: float, f_d_i: float, mach: float) -> tuple:
+    """(frequency, what it is) where the ion break is expected in the spacecraft frame.
 
-    The boundaries are scales, not slopes (Bruno and Carbone 2013; Kiyani et al. 2015;
-    Alexandrova et al. 2013):
-      f < f_corr          energy-containing range; f_corr = 1/(2π τ_c), τ_c the
-                          correlation time (Matthaeus and Goldstein 1986)
-      f_corr < f < f_i    inertial range
-      f ≈ f_i             ion transition range (Sahraoui et al. 2010; Kiyani et al. 2015)
-      f_i < f < f_e       sub-ion (kinetic) range (Alexandrova et al. 2009; Sahraoui et al. 2010)
-      f > f_e             sub-electron range (Alexandrova et al. 2009, 2012; Sahraoui et al. 2009, 2013)
-    f_i is the Taylor-shifted frequency of the larger of ρ_i and d_i, where the ion break sits
-    (Chen et al. 2014); f_e that of ρ_e, where the electron break is observed (Alexandrova et al.
-    2012; Sahraoui et al. 2013). Without ion and electron scales
-    no physical name is given: the slope alone does not fix the range.
+    In a flow faster than twice the Alfvén speed: the Taylor-shifted frequency of the larger of ρ_i and d_i
+    (Chen et al. 2014). In a slower flow Taylor's hypothesis fails, and the break is observed near the proton
+    gyrofrequency (Kozak et al. 2018, magnetotail)."""
+    if np.isfinite(mach) and mach >= 2:
+        return min(f_rho_i, f_d_i), 'ρ_i' if f_rho_i <= f_d_i else 'd_i'
+    return f_ci, 'f_ci'
+
+
+def name_range(lo: float, hi: float, position: int, f_corr: Optional[float] = None,
+               ion_f: Optional[float] = None, electron_f: Optional[float] = None) -> str:
+    """Name a spectral range from where it sits against the characteristic frequencies, not from its slope.
+
+      f < f_corr          energy-containing scales; f_corr = 1/(2π τ_c), τ_c the correlation time
+      f_corr < f < f_i    MHD scales, the usual name in the magnetosheath, where a −5/3 inertial range is
+                          often missing (Huang et al. 2017; Rakhmanova et al. 2024)
+      around f_i          ion transition (Sahraoui et al. 2010; Kiyani et al. 2015)
+      f_i < f < f_e       sub-ion scales (Alexandrova et al. 2009)
+      f > f_e             electron scales (Alexandrova et al. 2012; Sahraoui et al. 2013)
+    Without the ion frequency f_i the ranges are only numbered.
     """
-    if f_nyquist and lo >= 0.4 * f_nyquist:
-        # The on-board anti-alias filters cut the top octave below Nyquist
-        return "Instrument roll-off"
-    if position == count - 1 and position > 0 and prev_alpha is not None \
-            and alpha > prev_alpha + 1.0 and alpha > -1.6:
-        return "Noise floor"
     if not ion_f:
-        if f_corr and hi <= 1.5 * f_corr:
-            return "Energy-containing range"
         return f"Range {position + 1}"
-
     edges = [0.0, f_corr or 0.0, ion_f, electron_f or np.inf, np.inf]
-    zones = ["Energy-containing range", "Inertial range", "Sub-ion (kinetic) range", "Sub-electron range"]
+    zones = ["Energy-containing scales", "MHD scales", "Sub-ion scales", "Electron scales"]
     l0, l1 = np.log10(lo), np.log10(hi)
     width = max(l1 - l0, 1e-9)
     share = []
@@ -962,17 +840,10 @@ def name_range(alpha: float, lo: float, hi: float, position: int, count: int,
         a = np.log10(a) if a > 0 else -np.inf
         b = np.log10(b) if np.isfinite(b) else np.inf
         share.append(max(0.0, min(l1, b) - max(l0, a)) / width)
-    best = int(np.argmax(share))
-    if share[best] >= 0.6:
-        return zones[best]
-    # The range straddles a boundary without a clear majority on either side
-    if lo < ion_f < hi and l1 - l0 <= 1.2:
-        return "Ion transition range"
-    if electron_f and lo < electron_f < hi and l1 - l0 <= 1.2:
-        return "Electron transition"
-    top = sorted(range(4), key=lambda i: -share[i])[:2]
-    a, b = sorted(top)
-    return f"{zones[a].replace(' range', '')} to {zones[b].replace(' range', '').lower()}"
+    if max(share) < 0.65 and lo < ion_f < hi and l1 - l0 <= 1.0:
+        return "Ion transition"
+    a, *_, b = [i for i in range(4) if share[i] >= 0.25] * 2
+    return zones[a] if a == b else f"{zones[a].replace(' scales', '')} to {zones[b][0].lower()}{zones[b][1:]}"
 
 
 # =============================================================================
@@ -1026,11 +897,9 @@ def classify_region(pos_gse: np.ndarray, pos_gsm: np.ndarray, pdyn: np.ndarray, 
                     bs_nose: np.ndarray, mp_margin: float = 1.0, bs_margin: float = 1.5) -> Dict[str, np.ndarray]:
     """Region of each position from the model boundaries.
 
-    pos_gse, pos_gsm: (N, 3) in R_E. pdyn, bz, bs_nose: upstream conditions at the same times.
-    The bow shock is treated as cylindrically symmetric about the aberrated x-axis of the
-    Fairfield model: the y of the model plane is ±√(y² + z²) with the sign of y.
-    mp_margin, bs_margin: R_E within which a position counts as near a boundary, about the
-    scatter of the models (Shue et al. 1998; Chao et al. 2002 quote 1.6 R_E for the shock).
+    Positions are (N, 3) in R_E, the upstream conditions at the same times. The bow shock is symmetric about the
+    aberrated x axis: the y of the model plane is ±√(y² + z²) with the sign of y. The margins, in R_E, say what
+    counts as near a boundary, about the scatter of the models.
     """
     r_gsm = np.linalg.norm(pos_gsm, axis=1)
     theta = np.arccos(np.clip(pos_gsm[:, 0] / r_gsm, -1, 1))
@@ -1078,9 +947,8 @@ _IGRF_DIR = __import__('os').path.join(__import__('os').path.dirname(__file__), 
 def _geopack():
     """The geopack and t96 modules, with IGRF-14 read from assets/igrf.
 
-    On import, geopack creates a folder inside its own installed package and downloads the IGRF
-    coefficients from NOAA. Both fail on a read-only host (Streamlit Cloud), so its module is
-    loaded here from source with the bundled coefficients and without the download.
+    On import geopack writes into its own package and downloads the coefficients, which fails on a read-only host.
+    It is therefore loaded from source with the bundled coefficients.
     """
     import sys
     import types
@@ -1119,13 +987,11 @@ def tsyganenko_t96(times: np.ndarray, pos_gsm: np.ndarray, pdyn: np.ndarray, dst
                    by: np.ndarray, bz: np.ndarray, external: bool = True) -> Dict[str, np.ndarray]:
     """IGRF plus T96 (Tsyganenko 1995, 1996) field at positions in GSM (R_E), in nT.
 
-    times: datetime64 array; pdyn (nPa), dst (nT; SYM-H is the usual 1-min proxy),
-    by, bz (GSM, nT) of the upstream solar wind at the same times. external=False gives
-    IGRF alone. Returns GSM and GSE components and the dipole tilt (deg). T96 is fitted
-    for Pdyn 0.5 to 10 nPa, Dst −100 to +20 nT and |By|, |Bz| ≤ 10 nT.
+    pdyn (nPa), dst (nT, SYM-H as its proxy), by and bz (GSM, nT) are the upstream conditions at the same times.
+    external=False gives IGRF alone. Returns GSM and GSE components and the dipole tilt in degrees.
     """
     geopack, t96 = _geopack()
-    t_unix =np.asarray(times, dtype='datetime64[ns]').astype(np.int64) / 1e9
+    t_unix = np.asarray(times, dtype='datetime64[ns]').astype(np.int64) / 1e9
     n = len(t_unix)
     b_gsm = np.full((n, 3), np.nan)
     b_gse = np.full((n, 3), np.nan)

@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+type: software
+title: "THEMIS Turbulence Lab"
+abstract: "Turbulence diagnostics for THEMIS and ARTEMIS data in the browser: plasma parameters, power and wavelet spectra, PDFs, structure functions, phase coherence, the energy cascade rate and PVI."
+authors:
+  - family-names: "Wójcik"
+    given-names: "Dariusz A."
+    website: "https://dwojcik1.github.io"
+version: 0.1.0
+license: Apache-2.0
+url: "https://themis-turbulence-lab.streamlit.app"
+repository-code: "https://github.com/dwojcik1/themis-turbulence-lab"
+keywords:
+  - space physics
+  - plasma turbulence
+  - THEMIS
+  - ARTEMIS
+  - magnetosphere
+  - solar wind

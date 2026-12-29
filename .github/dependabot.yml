@@ -1,6 +1,4 @@
-# Keeps uv.lock fresh so the committed lock (and the Community Cloud demo, which
-# deploys from it) tracks current Streamlit and its dependencies. All updates are
-# batched into one daily PR to keep the noise down for a template repo.
+# One pull request a day with the updates of uv.lock, which the live app is installed from
 version: 2
 updates:
   - package-ecosystem: "uv"

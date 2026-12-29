@@ -1,6 +1,6 @@
 """
 Diagrams for the mission dialog, drawn in code so they stay sharp at any size
-and follow the app's colours.
+and follow the app's colors.
 """
 
 import numpy as np
