@@ -21,7 +21,7 @@ A light companion to the [MMS Turbulence Lab](https://mms-turbulence-lab.streaml
 
 - **Several plots in one figure:** "Add Plot to This Figure" on the analysis pages adds a plot with its own dataset, variable and settings under the others, on one time axis, on time since the start of each interval, or on separate axes. A bar at the top of the window moves between them.
 - **Color palettes:** 16 palettes for spectrograms and lines, four of them for protanopia, deuteranopia, tritanopia and achromatopsia.
-- **Axis limits and plot settings** under every figure: limits, linear or log axes, color range, marks at chosen times or values, and the look for a paper: one or two journal columns (89 or 183 mm) with the size of text and lines on paper, PNG or JPEG at 600 dpi or SVG, six fonts, panel letters, ticks inside or outside, a dash pattern for every line.
+- **Axis limits and plot settings** under every figure: limits, linear or log axes, color range, marks at chosen times or values, and the look for a paper: one or two journal columns (89 or 183 mm) with the size of text and lines on paper, PNG or JPEG at 600 dpi, SVG or PDF with embedded fonts, six fonts, panel letters, ticks inside or outside, a dash pattern for every line.
 
 **Pages**
 
@@ -71,6 +71,7 @@ The first load of a session imports PySPEDAS (about 10 s); the first load of a d
 | `themis_data.py` | Instrument catalogue and PySPEDAS loader (notplot mode, so sessions do not share tplot variables), data availability, OMNI, CDF upload |
 | `physics.py` | PSD, spectral ranges, wavelets, statistics, structure functions, phase coherence, cascade rate, anisotropy, PVI, plasma parameters, boundary models and T96 (from the MMS Turbulence Lab) |
 | `mission_svg.py` | Diagrams for the mission dialog |
+| `static/pdf/` | Saves figures as PDF in the browser: script, jsPDF, svg2pdf.js and fonts (`LICENSES.txt`) |
 | `plots.py` | Plotly figures (from the MMS Turbulence Lab) |
 | `figure_settings.py` | Axis limits and settings under every figure |
 | `palettes.py` | Color palettes of the spectrograms and lines |

@@ -2927,9 +2927,10 @@ def render_cascade_analysis(datasets: dict, info: dict, subsample_pts: int):
     lags, res = _cascade(np.ascontiguousarray(v), np.ascontiguousarray(b_a), dt, max(2, int(max_s / dt)))
     tau = lags * dt
     speed = res['speed']
-    b0 = float(np.linalg.norm(np.nanmean(bnt, axis=0)))
+    # The mean vector is much smaller than the field itself where B turns, so the plasma scales use the median |B|
+    b0, b_typical = float(np.linalg.norm(np.nanmean(bnt, axis=0))), float(np.nanmedian(np.linalg.norm(bnt, axis=1)))
     d_i = 227.7 / np.sqrt(n0)
-    rho_i = np.sqrt(2 * inp['t_i'] * _E / _MP) / (_E * b0 * 1e-9 / _MP) / 1e3
+    rho_i = np.sqrt(2 * inp['t_i'] * _E / _MP) / (_E * b_typical * 1e-9 / _MP) / 1e3
     tau_i = max(d_i, rho_i) / speed
     tau_c = correlation_time(bnt, dt)
     ok_rng = np.isfinite(tau_c) and tau_c > tau_i
@@ -2988,7 +2989,7 @@ def render_cascade_analysis(datasets: dict, info: dict, subsample_pts: int):
             st.markdown(_table_html(rows), unsafe_allow_html=True)
         with right:
             _cascade_checks(eps_sel, error, dur / tau_c if np.isfinite(tau_c) else float('nan'),
-                            speed / (21.8 * b0 / np.sqrt(n0)), float(np.nanstd(dens) / n0))
+                            speed / (21.8 * b_typical / np.sqrt(n0)), float(np.nanstd(dens) / n0))
         _notes(
             f"{inp['source']}, {_period(df)}. ε is the energy that each kilogram of plasma passes from large to small "
             "scales per second, and so an estimate of the heating rate of the turbulence. Elsasser fields z± = v ± b with "

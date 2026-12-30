@@ -344,6 +344,7 @@ def _get_cached_css() -> str:
     .stApp:has(section[data-testid="stSidebar"][data-collapsed="true"]) .st-key-main_logo {{
         display: block; position: fixed; top: 11px; left: 58px; width: 96px; z-index: 999991;
     }}
+    .stApp:has(section[data-testid="stSidebar"][data-collapsed="true"]) .block-container {{ padding-top: 60px !important; }}
     .st-key-main_logo button, .st-key-main_logo button:hover,
     .st-key-main_logo button:focus, .st-key-main_logo button:active {{
         width: 96px; height: 39px; min-height: 0; padding: 0;

@@ -28,7 +28,7 @@ SCREEN_SQUARE = 640
 FONTS = {"Arial": "Arial, Helvetica, sans-serif", "Helvetica": "Helvetica, Arial, sans-serif",
          "Times New Roman": "Times New Roman, Times, serif", "Courier New": "Courier New, Courier, monospace",
          "Georgia": "Georgia, serif", "Palatino": "Palatino, Palatino Linotype, Book Antiqua, serif"}
-FILES = {"PNG": 'png', "JPEG": 'jpeg', "SVG": 'svg'}
+FILES = {"PNG": 'png', "JPEG": 'jpeg', "SVG": 'svg', "PDF": 'pdf'}
 TICKS = ("Outside", "Inside", "None")
 DASHES = ('solid', 'dash', 'dot', 'dashdot', 'longdash', 'longdashdot')
 DPI = 600
@@ -328,7 +328,7 @@ def _add_letters(fig, panels: list, size: int):
 
 
 def _as_scatter(fig):
-    """Curves as vector graphics: SVG files hold WebGL curves only as a picture."""
+    """Curves as vector graphics: SVG and PDF files hold WebGL curves only as a picture."""
     import plotly.graph_objects as go
     d = fig.to_plotly_json()
     for t in d['data']:
@@ -588,12 +588,17 @@ def show(fig, key: str):
     if width_px:
         file.update(width=width_px, height=int(fig.layout.height or 450),
                     scale=round((paper[0] if paper else 89) / 25.4 * DPI / width_px, 3))
-    if form == 'svg':
+    if form in ('svg', 'pdf'):
         fig, file['scale'] = _as_scatter(fig), 1
+    if form == 'pdf':             # Plotly writes an SVG file, which the script turns into the PDF
+        file.update(format='svg', filename=f"{file['filename']}.pdf")
     fig.update_layout(margin_pad=0)            # the data reach the frame
     config = dict(PLOTLY_CONFIG, toImageButtonOptions=file, edits=dict(legendPosition=True))
     with st.container(key=f"fs_{stem}", gap=None):
         st.plotly_chart(fig, width=width_px or "stretch", config=config, key=f"fig_{key}")
+        if form == 'pdf':
+            st.html(f'<script src="app/static/pdf/figure_pdf.js" data-name="{file["filename"]}" '
+                    f'data-mm="{paper[0] if paper else 0}"></script>', unsafe_allow_javascript=True)
         for p in problems:
             st.warning(p)
         # Its state is kept in the session, so a rerun or another page does not close it
@@ -725,8 +730,8 @@ def _look_half(fig, fid, slug, first, repeats, sizes, paper, font, line):
         "Height [px]", 200, 6000, value=first['height'], step=50, key=P + _sized('height', size, first))
     c[2].selectbox("File", list(FILES), key=P + "file",
                    help="Format of the camera button at the top right of the figure. PNG keeps lines and text sharp, "
-                        "JPEG (the same as JPG) makes smaller files. SVG is a vector file: sharp at any size, and Inkscape or "
-                        "Illustrator can save it as PDF.")
+                        "JPEG (the same as JPG) makes smaller files. PDF and SVG are vector files, sharp at any size: "
+                        "PDF for LaTeX and journals, SVG for editing in Inkscape or Illustrator.")
     c = _cells(widths)
     c[0].selectbox("Font", list(FONTS), key=P + "family")
     with_limits(c[1], "6 to 40 px", f"{fid} font").number_input(

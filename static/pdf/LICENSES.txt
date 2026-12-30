@@ -1,0 +1,61 @@
+Files of other projects in this folder, used to save figures as PDF
+
+jspdf.js              jsPDF 4.2.1, https://github.com/parallax/jsPDF, MIT License (below)
+svg2pdf.js            svg2pdf.js 2.10.0, https://github.com/yWorks/svg2pdf.js, MIT License (below)
+arimo, tinos, cousine (Arial, Times New Roman, Courier New), https://github.com/googlefonts, SIL Open Font License 1.1
+gelasio               (Georgia), https://github.com/SorkinType/Gelasio, SIL Open Font License 1.1
+pagella               (Palatino) TeX Gyre Pagella, https://www.gust.org.pl/projects/e-foundry/tex-gyre, GUST Font License
+
+The fonts are cut down to Latin and Greek letters and mathematical signs; signs they lack come from DejaVu Sans
+(https://dejavu-fonts.github.io, Bitstream Vera license). License texts: https://openfontlicense.org and
+https://www.gust.org.pl/projects/e-foundry/licenses
+
+------------------------------------------------------------------------------- jsPDF
+Copyright
+(c) 2010-2025 James Hall, https://github.com/MrRio/jsPDF
+(c) 2015-2025 yWorks GmbH, https://www.yworks.com/
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+------------------------------------------------------------------------------- svg2pdf.js
+The MIT License (MIT)
+
+Copyright (c) 2015-2027 yWorks GmbH
+Copyright (c) 2013-2015 by Vitaly Puzrin
+
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
