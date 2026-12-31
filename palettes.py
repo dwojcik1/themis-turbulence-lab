@@ -1,6 +1,6 @@
 """
 palettes.py - Color palettes of the figures
-===========================================
+
 One name stands for the color scale of the spectrograms and the colors of the lines.
 
 Four palettes are named after a type of color vision. Their scales and line colors were checked with the Machado et

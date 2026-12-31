@@ -1,6 +1,6 @@
 """
 physics.py - Analysis
-=====================
+
 Spectra, wavelets, statistics, increments, phase coherence, cascade rate, plasma parameters, boundary models.
 Nothing here is cached: streamlit_app.py caches the results with the data hashed.
 """
@@ -89,9 +89,7 @@ def histogram(x: np.ndarray, bins: int) -> Tuple[np.ndarray, np.ndarray, float]:
     return (edges[:-1] + edges[1:]) / 2, density, float(edges[1] - edges[0])
 
 
-# =============================================================================
-# PLASMA PARAMETERS
-# =============================================================================
+# Plasma parameters
 
 _E = 1.602176634e-19       # C
 _ME = 9.1093837015e-31     # kg
@@ -150,9 +148,7 @@ def plasma_parameters(b_nt: float, n_i: float, n_e: float, t_i_ev: float, t_e_ev
     }
 
 
-# =============================================================================
-# KERNEL DENSITY ESTIMATE WITH A CHOICE OF KERNEL
-# =============================================================================
+# Kernel density estimate with a choice of kernel
 
 KERNELS = {'gaussian': 'Gaussian', 'epanechnikov': 'Epanechnikov', 'uniform': 'Uniform (Boxcar)',
            'triangular': 'Triangular', 'cosine': 'Cosine', 'exponential': 'Exponential (Laplace)'}
@@ -208,9 +204,7 @@ def kde_binned(data: np.ndarray, kernel: str = 'gaussian', bw_scale: float = 1.0
     return grid, dens / (dens.sum() * dx), h
 
 
-# =============================================================================
-# INTERVAL STATISTICS
-# =============================================================================
+# Interval statistics
 
 def correlation_time(x: np.ndarray, dt: float) -> float:
     """Time for the autocorrelation of x to fall to 1/e (seconds). NaN if it never does.
@@ -292,9 +286,7 @@ def data_quality(index: np.ndarray) -> Dict[str, float]:
             'duration': duration, 'longest_gap': float(d[gap].max() - dt) if gap.any() else 0.0}
 
 
-# =============================================================================
-# INCREMENTS, PVI, STRUCTURE FUNCTIONS, SCALE-DEPENDENT KURTOSIS
-# =============================================================================
+# Increments, PVI, structure functions, scale-dependent kurtosis
 
 def pvi_series(vectors: np.ndarray, lag: int, window: Optional[int] = None) -> Tuple[np.ndarray, float]:
     """Partial variance of increments (Greco et al. 2008, 2018).
@@ -400,9 +392,7 @@ def scaling_exponents(lags_s: np.ndarray, sf: Dict[str, np.ndarray], orders, tau
     return res
 
 
-# =============================================================================
-# PHASE COHERENCE INDEX
-# =============================================================================
+# Phase coherence index
 
 def longest_block(values: np.ndarray, max_fill: int = 3) -> Tuple[np.ndarray, int, int]:
     """Longest stretch of a uniform (N, ncomp) series without a gap longer than max_fill samples.
@@ -487,9 +477,7 @@ def phase_coherence(x: np.ndarray, lags: np.ndarray, n_copies: int = 100, detren
     return {'C': c, 'lo': lo, 'hi': hi, 'err': err}
 
 
-# =============================================================================
-# ENERGY CASCADE RATE AND ANISOTROPY
-# =============================================================================
+# Energy cascade rate and anisotropy
 
 def alfven_units(b_nt: np.ndarray, n_cm3: float) -> np.ndarray:
     """Magnetic field in velocity units, b = B / sqrt(mu0 rho), km/s, with rho = n m_p."""
@@ -574,9 +562,7 @@ def angle_deg(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.degrees(np.arccos(min(1.0, c))))
 
 
-# =============================================================================
-# CONTINUOUS WAVELET TRANSFORM (MORLET)
-# =============================================================================
+# Continuous wavelet transform (Morlet)
 
 MORLET_W0 = 6.0
 _FOURIER_FACTOR = 4 * np.pi / (MORLET_W0 + np.sqrt(2 + MORLET_W0 ** 2))   # period / scale
@@ -619,9 +605,7 @@ def cone_of_influence(n: int, dt: float) -> np.ndarray:
     return 1.0 / (_FOURIER_FACTOR * np.sqrt(2) * t)
 
 
-# =============================================================================
-# SPECTRAL RANGES: PIECEWISE POWER LAWS WITHOUT OVERLAP
-# =============================================================================
+# Spectral ranges: piecewise power laws without overlap
 
 def log_bin_spectrum(f: np.ndarray, p: np.ndarray, per_decade: int = 20, counts: bool = False):
     """Average a spectrum in equal log-frequency bins (geometric means).
@@ -846,9 +830,7 @@ def name_range(lo: float, hi: float, position: int, f_corr: Optional[float] = No
     return zones[a] if a == b else f"{zones[a].replace(' scales', '')} to {zones[b][0].lower()}{zones[b][1:]}"
 
 
-# =============================================================================
-# MAGNETOPAUSE AND BOW SHOCK MODELS, REGION
-# =============================================================================
+# Magnetopause and bow shock models, region
 
 R_E_KM = 6371.2
 
@@ -909,9 +891,8 @@ def classify_region(pos_gse: np.ndarray, pos_gsm: np.ndarray, pdyn: np.ndarray, 
     r_gse = np.hypot(x, rho)
     phi = np.arctan2(rho, x)
     r_bs = fairfield_bow_shock(phi, bs_nose)
-    # Inside or outside from the boundary distance in the position's own direction; the
-    # distance itself is the shortest one to the boundary curve, which stays meaningful
-    # on the flanks and in the tail
+    # Inside or outside is decided in the position's own direction. The distance is the shortest one to the
+    # boundary curve, which stays meaningful on the flanks and in the tail.
     out_mp = r_gsm > r_mp
     out_bs = r_gse > r_bs
     th = np.linspace(0, np.radians(175), 400)

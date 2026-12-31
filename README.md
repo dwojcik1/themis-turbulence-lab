@@ -1,6 +1,6 @@
 # THEMIS Turbulence Lab
 
-Load field and plasma data from NASA's THEMIS mission and its two ARTEMIS probes in lunar orbit, and study an interval in the browser: plasma parameters, power and wavelet spectra with spectral ranges classified by plasma scale, PDFs, turbulence intensity, structure functions, scale-dependent kurtosis, phase coherence, the energy cascade rate and PVI.
+Turbulence diagnostics for data of NASA's THEMIS mission and its two ARTEMIS probes in lunar orbit, in the browser. Choose probes, a product and an interval; the app loads the data with PySPEDAS and computes spectra, increment statistics, the energy cascade rate and the plasma context.
 
 A light companion to the [MMS Turbulence Lab](https://mms-turbulence-lab.streamlit.app): the same analysis methods, with THEMIS data read through [PySPEDAS](https://github.com/spedas/pyspedas).
 

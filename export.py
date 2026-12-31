@@ -1,6 +1,6 @@
 """
 export.py - Files for download
-==============================
+
 Loaded data as CDF, netCDF, CSV or text, and the tables of an interval as one file.
 
 CDF files follow the ISTP conventions of the space physics archives (DEPEND_0, FILLVAL, UNITS, CDF_TIME_TT2000

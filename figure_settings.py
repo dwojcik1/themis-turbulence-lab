@@ -1,6 +1,6 @@
 """
 figure_settings.py - Axis limits and settings under a figure
-============================================================
+
 Every figure of the app is drawn through show(): it applies the color palette of the sidebar and
 the settings typed in the box under the figure, draws it, and draws that box.
 
@@ -34,9 +34,7 @@ DASHES = ('solid', 'dash', 'dot', 'dashdot', 'longdash', 'longdashdot')
 DPI = 600
 
 
-# ---------------------------------------------------------------------------
 # Reading a figure
-# ---------------------------------------------------------------------------
 
 def _plain(text) -> str:
     """Axis title without HTML tags."""
@@ -131,9 +129,7 @@ def _current_range(fig, ref: str):
     return None if r is None else (*r, ax.autorange == 'reversed')
 
 
-# ---------------------------------------------------------------------------
 # Reading what the user typed
-# ---------------------------------------------------------------------------
 
 def parse_number(text: str) -> float:
     """'0.01', '1e-2', '10^-2' or '0,01'."""
@@ -172,9 +168,7 @@ def _fmt_times(a: float, b: float) -> tuple:
     return a.strftime(form), b.strftime(form)
 
 
-# ---------------------------------------------------------------------------
 # Applying
-# ---------------------------------------------------------------------------
 
 def _set_scale(fig, ref: str, kind: str):
     """Switch an axis between linear and log; annotations on log axes are placed by log10."""
@@ -460,9 +454,7 @@ def _set_colors(traces: list, lo_txt: str, hi_txt: str) -> list:
     return problems
 
 
-# ---------------------------------------------------------------------------
 # Drawing
-# ---------------------------------------------------------------------------
 
 def show(fig, key: str):
     """Draw a figure with the user's palette and settings, and the settings box under it.
@@ -627,9 +619,7 @@ def _sized(name: str, size: str, first: dict = None) -> str:
     return f"{name}|{size}" + (f"|{first['plots']}|{first['height']}" if first else "")
 
 
-# ---------------------------------------------------------------------------
 # Boxes that show their limits
-# ---------------------------------------------------------------------------
 
 def with_limits(place, text: str, name: str, width="stretch"):
     """A container whose widget shows a small note with its limits while the user is in it."""

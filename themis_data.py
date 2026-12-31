@@ -1,6 +1,6 @@
 """
 themis_data.py - THEMIS and ARTEMIS data through PySPEDAS
-==========================================================
+
 The products the pages use, and a loader that turns them into DataFrames on a UTC index. PySPEDAS downloads the
 CDF files from themis.ssl.berkeley.edu into a local cache. It runs with notplot=True, so sessions do not see each
 other's variables.
@@ -90,9 +90,7 @@ def expected_samples(spec: dict, seconds: float) -> float:
     return seconds * inst.nominal_hz.get(spec['rate'], 1.0)
 
 
-# ---------------------------------------------------------------------------
 # Conversion
-# ---------------------------------------------------------------------------
 
 def _epoch(x) -> np.ndarray:
     """Times from PySPEDAS (Unix seconds, or datetime64) as int64 nanoseconds."""
@@ -179,9 +177,7 @@ def _energy_spectra(entry: dict, t0: pd.Timestamp, t1: pd.Timestamp):
     return df
 
 
-# ---------------------------------------------------------------------------
 # Loader
-# ---------------------------------------------------------------------------
 
 def load(inst: str, rate: str, probe: str, trange, coord: str = 'gse', species: str = 'i') -> dict:
     """Load one product of one probe over trange = ('YYYY-mm-dd HH:MM:SS', ...).
@@ -280,9 +276,7 @@ def cached_days(inst: str, probe: str, start, end) -> tuple:
     return len(days), have
 
 
-# ---------------------------------------------------------------------------
 # Data coverage of one day: survey, fast survey and burst segments
-# ---------------------------------------------------------------------------
 
 # Fast survey and burst intervals are read from the data themselves.
 _COVERAGE_VARS = {
@@ -335,9 +329,7 @@ def day_coverage(inst: str, probe: str, day: str) -> dict:
     return out
 
 
-# ---------------------------------------------------------------------------
 # OMNI solar wind (CDAWeb), for the region and the model field
-# ---------------------------------------------------------------------------
 
 CDAWEB_REST = "https://cdaweb.gsfc.nasa.gov/WS/cdasr/1/dataviews/sp_phys/datasets"
 # 1-min OMNI, time-shifted to the bow shock nose (King and Papitashvili 2005)
@@ -424,9 +416,7 @@ def load_omni(start, end) -> pd.DataFrame:
     return df.loc[start:end]
 
 
-# ---------------------------------------------------------------------------
 # Uploaded CDF files
-# ---------------------------------------------------------------------------
 
 def _cdf_times(cdf, tvar: str, names: list):
     """A time axis as a DatetimeIndex. THEMIS files keep the real times in a Unix-seconds

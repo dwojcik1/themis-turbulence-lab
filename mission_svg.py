@@ -6,7 +6,7 @@ and follow the app's colors.
 import numpy as np
 
 INK = "#ededed"
-MUTED = "#85858b"
+MUTED = "#919197"
 LINE = "rgba(237,237,237,0.28)"
 ACCENT = "#8aaef5"
 ACCENT_2 = "#f0b264"
@@ -25,12 +25,12 @@ def _earth(cx: float, cy: float, r: float) -> str:
             f'<path d="M{cx:.1f},{cy - r:.1f} A{r:.1f},{r:.1f} 0 0 1 {cx:.1f},{cy + r:.1f} Z" fill="#1c2433"/>')
 
 
-def _sun_arrow() -> str:
-    return (f'<path d="M30,16 l-18,0 m0,0 l4,-3 m-4,3 l4,3" stroke="{MUTED}" stroke-width="1" fill="none"/>'
-            f'<text x="34" y="19.5" fill="{MUTED}" font-size="10">to the Sun</text>')
+def _sun_arrow(x: float = 12) -> str:
+    return (f'<path d="M{x + 18},16 l-18,0 m0,0 l4,-3 m-4,3 l4,3" stroke="{MUTED}" stroke-width="1" fill="none"/>'
+            f'<text x="{x + 22}" y="19.5" fill="{MUTED}" font-size="10">to the Sun</text>')
 
 
-# --- THEMIS orbits in the 2007 to 2009 tail seasons ------------------------------
+# THEMIS orbits in the 2007 to 2009 tail seasons
 
 SCALE = 7.4                       # px per Earth radius
 EARTH_X, EARTH_Y = 92.0, 104.0
@@ -70,8 +70,8 @@ def orbit_svg() -> str:
         px, py = _pt(x_re, 0)
         probes += f'<circle cx="{px:.1f}" cy="{py:.1f}" r="3.1" fill="{INK}"/>'
     labels = ""
-    for (ap, col, text), y_re in zip(orbits, (-6.2, 4.6, -3.4)):
-        lx, ly = _pt(-ap + 2.4 if ap > 20 else -ap + 1.2, y_re)
+    for (_, col, text), place in zip(orbits, ((-27.6, -6.2), (-17.8, 4.6), (-5.35, 1.45))):
+        lx, ly = _pt(*place)
         labels += f'<text x="{lx:.1f}" y="{ly:.1f}" fill="{col}" font-size="10.5" text-anchor="middle">{text}</text>'
     mp, bs = _boundary(10, 0.58), _boundary(13.5, 0.9)
     return f"""
@@ -80,14 +80,14 @@ def orbit_svg() -> str:
   <path d="{mp}" fill="none" stroke="{LINE}" stroke-width="1.2"/>
   {paths}{probes}
   {_earth(EARTH_X, EARTH_Y, SCALE)}
-  {_sun_arrow()}
+  {_sun_arrow(270)}
   {labels}
   <text x="{_pt(-20, -12.4)[0]:.1f}" y="{_pt(-20, -12.4)[1]:.1f}" fill="{MUTED}" font-size="10" text-anchor="middle">apogees 30, 19 and about 12 R<tspan baseline-shift="sub" font-size="7">E</tspan></text>
-  <text x="{_pt(9.5, -11.2)[0]:.1f}" y="{_pt(9.5, -11.2)[1]:.1f}" fill="{MUTED}" font-size="9.5">magnetopause</text>
+  <text x="{_pt(0.8, -11.2)[0]:.1f}" y="{_pt(0.8, -11.2)[1]:.1f}" fill="{MUTED}" font-size="9.5">magnetopause</text>
 </svg>"""
 
 
-# --- ARTEMIS: probes B and C around the Moon --------------------------------------
+# ARTEMIS: probes B and C around the Moon
 
 def artemis_svg() -> str:
     ex, ey, er = 54.0, 110.0, 9.0
@@ -115,9 +115,9 @@ def artemis_svg() -> str:
   <circle cx="{c[0]:.1f}" cy="{c[1]:.1f}" r="3" fill="{INK}"/>
   <text x="{b[0] - 6:.1f}" y="{b[1] - 7:.1f}" fill="{ACCENT_2}" font-size="10.5" text-anchor="end">P1 (THB)</text>
   <text x="{c[0] + 7:.1f}" y="{c[1] + 12:.1f}" fill="{ACCENT}" font-size="10.5">P2 (THC)</text>
-  <text x="{mx:.1f}" y="{my - 44:.1f}" fill="{INK}" font-size="10.5" text-anchor="middle">Moon</text>
+  <text x="{mx + 6:.1f}" y="{my - 32:.1f}" fill="{INK}" font-size="10.5">Moon</text>
   <text x="{ex:.1f}" y="{ey + 24:.1f}" fill="{INK}" font-size="10.5" text-anchor="middle">Earth</text>
-  <text x="{(ex + mx) / 2 + 10:.1f}" y="{ey - 8:.1f}" fill="{MUTED}" font-size="10" text-anchor="middle">60 R<tspan baseline-shift="sub" font-size="7">E</tspan></text>
+  <text x="{(ex + mx) / 2 + 10:.1f}" y="{ey - 12:.1f}" fill="{MUTED}" font-size="10" text-anchor="middle">60 R<tspan baseline-shift="sub" font-size="7">E</tspan></text>
   <line x1="{ex + er + 6:.1f}" y1="{ey:.1f}" x2="{mx - 40:.1f}" y2="{my + 18:.1f}" stroke="{LINE}" stroke-width="1"/>
   {_sun_arrow()}
   <text x="{W / 2:.0f}" y="206" fill="{MUTED}" font-size="10" text-anchor="middle">solar wind, magnetosheath, distant tail and the lunar wake</text>
