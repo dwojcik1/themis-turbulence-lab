@@ -4,13 +4,14 @@ Event Overview.
 
 import streamlit as st
 
-from errors import DataError, LOAD_ERRORS
+from errors import LOAD_ERRORS, combined, explained, NoData
 from session.products import load_product
 from session.timing import timed
 from themis_data import PROBES, craft, probe_choice
 from ui.controls import control_row, pick_context, server_only
 from ui.datasets import interval_title, title_span
 from ui.drawing import spectrogram_panel, subsample
+from ui.messages import show_problem
 from ui.plot_state import details_area, plot_suffix, show_figure, show_notes, widget_key
 
 _OVERVIEW_PANELS = ["Magnetic Field B", "Electric Field E", "Density", "Ion Velocity", "Electron Velocity",
@@ -30,16 +31,16 @@ def _overview_loader(name: str, probe: str, fast: bool, tr: tuple):
             try:
                 out[who] = load_product('esa', esa, probe, tr, 'gse', s)[f"{who} {name.lower()}"]
             except LOAD_ERRORS as e:
-                out[f"{who} error"] = str(e)
+                out[f"{who} error"] = explained(e)
         if not any(who in out for who in ('Ion', 'Electron')):
-            raise DataError("; ".join(out.values()))
+            raise combined(list(out.values()))
         return out
     who = 'Ion' if name.startswith('Ion') else 'Electron'
     d = load_product('esa', esa, probe, tr, 'gse', who[0].lower())
     if name.endswith('Velocity'):
         return d[f"{who} velocity"]
     if f"{who} energy flux" not in d:
-        raise DataError(f"no ESA {who.lower()} spectra in this interval")
+        raise NoData(f"no ESA {who.lower()} spectra in this interval")
     return d[f"{who} energy flux"]
 
 
@@ -54,15 +55,15 @@ def _overview_data(probe: str, fast: bool, trange: tuple, panels: tuple):
             try:
                 store[name] = ('ok', _overview_loader(name, probe, fast, trange))
             except LOAD_ERRORS as e:
-                store[name] = ('error', str(e))
+                store[name] = ('error', explained(e))
         status, value = store[name]
         if status == 'ok':
             if isinstance(value, dict):
-                errors += [f"{name}, {k[:-6].lower()}s: {v}" for k, v in value.items() if k.endswith(' error')]
+                errors += [v.about(f"{name}, {k[:-6].lower()}s") for k, v in value.items() if k.endswith(' error')]
                 value = {k: v for k, v in value.items() if not k.endswith(' error')}
             out[name] = value
         else:
-            errors.append(f"{name}: {value}")
+            errors.append(value.about(name))
     return out, errors
 
 
@@ -126,8 +127,8 @@ def render_overview(datasets: dict, info: dict, subsample_pts: int):
         else:
             who = 'Ion' if name.startswith('Ion') else 'Electron'
             out.append(spectrogram_panel(who, d))
-    for e in errors:
-        st.warning(f"Not loaded: {e}")
+    if errors:
+        show_problem("Some panels are missing", errors, st.warning)
     if errors and st.button("Try Again", key="ov_again" + plot_suffix()):
         st.session_state.pop('overview_cache', None)
         st.rerun()

@@ -5,13 +5,14 @@ Energy Cascade Rate from the third-order law of Politano and Pouquet.
 import numpy as np
 import streamlit as st
 
-from errors import DataError, LOAD_ERRORS
+from errors import LOAD_ERRORS, TOO_SHORT, combined, explained, NoData
 from session.plasma import mean_over
 from session.products import load_product
 from themis_data import craft, rate_label
 from ui.controls import context_label, control_row, lag_range, number_box, pick_context, server_only
 from ui.datasets import interval_title
 from ui.drawing import on_uniform_grid
+from ui.messages import show_problem
 from ui.plot_state import details_area, plot_suffix, show_figure, show_notes, widget_key
 from ui.text import period_text, table_html
 
@@ -25,18 +26,20 @@ def _cascade_inputs(probe: str, trange: tuple):
             m = load_product('esa', rate, probe, trange, 'gse', 'i')
             v, n, t = m['Ion velocity'], m['Ion density'], m['Ion temperature']
         except LOAD_ERRORS as e:
-            errors.append(f"ESA {rate}: {e}")
+            errors.append(explained(e, f"ESA {rate_label('esa', rate)}"))
             continue
         v = v[np.all(np.isfinite(v[['Vx', 'Vy', 'Vz']].to_numpy(dtype=float)), axis=1)]
         if len(v) < 50:
-            errors.append(f"ESA {rate}: only {len(v)} valid velocity samples")
+            errors.append(NoData(f"ESA {rate_label('esa', rate)}: only {len(v)} valid velocity samples, and the law needs at "
+                                 "least 50", TOO_SHORT))
             continue
         tf = v.index.values.astype('datetime64[ns]').astype('int64')
         best = None
         for fg_rate in ('fgl', 'fgs'):
             try:
                 fgm = load_product('fgm', fg_rate, probe, trange, 'gse')['FGM']
-            except LOAD_ERRORS:
+            except LOAD_ERRORS as e:
+                errors.append(explained(e, f"FGM {fg_rate}"))
                 continue
             b = mean_over(v.index, fgm[['Bx', 'By', 'Bz']])
             cover = float(np.mean(np.isfinite(b[:, 0])))
@@ -45,14 +48,14 @@ def _cascade_inputs(probe: str, trange: tuple):
             if cover > 0.9:
                 break
         if best is None or best[1] < 0.5:
-            errors.append("no FGM data for most ESA samples")
+            errors.append(NoData("FGM data are missing for most ESA samples"))
             continue
         dens = n['N'].reindex(v.index, method='nearest').to_numpy(dtype=float)
         return dict(t=tf, v=v[['Vx', 'Vy', 'Vz']].to_numpy(dtype=float), b=best[0], n=dens,
                     t_i=float(np.nanmedian(t['T'])),
                     source=f"ESA {rate_label('esa', rate).split(',')[0].lower()} ion moments and FGM "
                            f"{rate_label('fgm', best[2]).split(',')[0].lower()}, field averaged over each ESA sample")
-    raise DataError("no ESA ion moments for this interval (" + "; ".join(errors) + ")")
+    raise combined(errors, "no usable ESA ion moments for this interval")
 
 
 @st.cache_data(show_spinner=False, ttl=3600, max_entries=16)
@@ -98,7 +101,7 @@ def render_cascade_analysis(datasets: dict, info: dict, subsample_pts: int):
                     store[key] = _cascade_inputs(probe, tuple(trange))
                 st.rerun()
             except LOAD_ERRORS as e:
-                st.error(str(e))
+                show_problem("The cascade rate was not computed", explained(e))
         return
     inp = store[key]
     df = pd.DataFrame(np.column_stack([inp['v'], inp['b'], inp['n']]), index=pd.to_datetime(inp['t']),

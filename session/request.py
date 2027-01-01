@@ -16,10 +16,11 @@ MAX_ITEMS = 24               # products in one request
 MAX_DAYS = 31                # daily files per product (10 to 60 MB each), so a wrong year is caught before the download
 TIME_FORMAT = '%Y-%m-%d %H:%M:%S'
 _LINK_FMT = '%Y-%m-%dT%H:%M:%S'
+_LINK_HINT = "Copy the link again from Share Link in the sidebar, or choose the data in the form."
 
 
 def go_to(page: str):
-    """Open a page by its key in main.py and keep the loaded request in the address."""
+    """Open a page by its key in streamlit_app.py and keep the loaded request in the address."""
     st.switch_page(st.session_state['pages'][page], query_params=share_params() or None)
 
 
@@ -31,7 +32,8 @@ def request_item(inst: str, rate: str, species: str, probe: str, coord: str, tra
 
 def interval_text(trange) -> str:
     t0, t1 = trange
-    return f"{t0[:16]} – {t1[11:16] if t0[:10] == t1[:10] else t1[:16]}"
+    n = 16 if t0[17:] == t1[17:] == '00' else 19      # seconds only when there are any
+    return f"{t0[:n]} – {t1[11:n] if t0[:10] == t1[:10] else t1[:n]}"
 
 
 def item_label(it: dict, when: bool = True) -> str:
@@ -79,24 +81,24 @@ def request_from_link():
             inst, rate, species = (parts + ['', ''])[:3]
             probe, coord, a, b = qp.get('probe'), qp.get('c') or 'gse', qp.get('t0'), qp.get('t1')
         else:
-            raise DataError(f"cannot read the product '{code}'")
+            raise DataError(f"cannot read the product '{code}'", _LINK_HINT)
         if probe not in PROBES:
-            raise DataError(f"unknown probe '{probe}'")
+            raise DataError(f"unknown probe '{probe}'", _LINK_HINT)
         if coord not in COORDS:
-            raise DataError(f"unknown coordinate system '{coord}'")
+            raise DataError(f"unknown coordinate system '{coord}'", _LINK_HINT)
         if inst not in INSTRUMENTS or rate not in INSTRUMENTS[inst].rates:
-            raise DataError(f"unknown product '{code}'")
+            raise DataError(f"unknown product '{code}'", _LINK_HINT)
         species = species or ('i' if INSTRUMENTS[inst].species else '')
         if species not in (('i', 'e', 'ie') if INSTRUMENTS[inst].species else ('',)):
-            raise DataError(f"unknown species in '{code}'")
+            raise DataError(f"unknown species in '{code}'", _LINK_HINT)
         try:
             t0, t1 = (datetime.strptime(t, _LINK_FMT) for t in (a, b))
         except (TypeError, ValueError):
-            raise DataError(f"cannot read the times '{a}' and '{b}'") from None
+            raise DataError(f"cannot read the times '{a}' and '{b}'", _LINK_HINT) from None
         if not t0 < t1:
-            raise DataError("the interval ends before it starts")
+            raise DataError("the interval ends before it starts", _LINK_HINT)
         if t0.date() < MISSION_START or t1.date() > datetime.now().date():
-            raise DataError(f"the interval must lie between {MISSION_START} and today")
+            raise DataError(f"the interval must lie between {MISSION_START} and today", _LINK_HINT)
         items.append(request_item(inst, rate, species, probe, coord, (t0.strftime(TIME_FORMAT), t1.strftime(TIME_FORMAT))))
     return {'items': items}
 
@@ -124,24 +126,25 @@ def sample_count(it: dict) -> float:
     return expected_samples(it, (pd.Timestamp(it['trange'][1]) - pd.Timestamp(it['trange'][0])).total_seconds())
 
 
-def _too_large(it: dict) -> str:
-    """Why a product is not loaded because of its size, or ''."""
+def _too_large(it: dict) -> DataError | None:
+    """Why a product is not loaded because of its size, if it is not."""
     import pandas as pd
     days = (pd.Timestamp(it['trange'][1]) - pd.Timestamp(it['trange'][0])).total_seconds() / 86400
     if days > MAX_DAYS:
-        return (f"{item_label(it)}: {days:.0f} days is more than the {MAX_DAYS} days this app loads at once. "
-                "Check the dates or choose a shorter interval.")
+        return DataError(f"{item_label(it)}: {days:.0f} days is more than the {MAX_DAYS} days this app loads at once",
+                         "Check the dates or choose a shorter interval.")
     if sample_count(it) > MAX_SAMPLES:
-        return (f"{item_label(it)}: about {sample_count(it):,.0f} samples, more than the {MAX_SAMPLES:,} this app "
-                "handles. Choose a shorter interval or a lower rate.")
-    return ""
+        return DataError(f"{item_label(it)}: about {sample_count(it):,.0f} samples, more than the {MAX_SAMPLES:,} this "
+                         "app handles", "Choose a shorter interval or a lower data rate.")
+    return None
 
 
 def request_problems(items: list) -> list:
     problems = [msg for it in items if (msg := _too_large(it))]
     if not problems and (total := sum(sample_count(it) for it in items)) > MAX_TOTAL_SAMPLES:
-        problems.append(f"The products together have about {total:,.0f} samples, more than the {MAX_TOTAL_SAMPLES:,} "
-                        "this app holds at once. Remove some or shorten their intervals.")
+        problems.append(DataError(f"the products together have about {total:,.0f} samples, more than the "
+                                  f"{MAX_TOTAL_SAMPLES:,} this app holds at once", "Remove some or shorten their intervals."))
     if len(items) > MAX_ITEMS:
-        problems.append(f"{len(items)} products are more than the {MAX_ITEMS} this app loads at once")
+        problems.append(DataError(f"{len(items)} products are more than the {MAX_ITEMS} this app loads at once",
+                                  "Remove some from the load list."))
     return problems

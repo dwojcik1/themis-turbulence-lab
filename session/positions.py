@@ -5,7 +5,7 @@ Position of a probe: the region of space and the solar wind upstream.
 import numpy as np
 import streamlit as st
 
-from errors import DataError
+from errors import NoData
 from session.products import load_product
 
 ORBIT_PAD_H = 16  # hours of orbit shown either side of the interval
@@ -40,7 +40,7 @@ def region_result(probe, trange):
     sel = (gse.index >= t0 - pd.Timedelta(seconds=45)) & (gse.index <= t1 + pd.Timedelta(seconds=45))
     g, m = gse[sel], gsm.reindex(gse.index[sel], method='nearest', tolerance=pd.Timedelta(seconds=20))
     if g.empty:
-        raise DataError("no STATE positions in this interval")
+        raise NoData("no positions (STATE) in this interval")
     up = _upstream_at(omni, g.index)
     nominal = bool(up[['Pdyn', 'Bz_GSM']].isna().all().any())
     if nominal:

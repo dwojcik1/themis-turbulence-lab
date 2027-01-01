@@ -21,7 +21,7 @@ def render_pvi_analysis(datasets: dict, info: dict, subsample_pts: int):
     from plots import lab_style
     vec = {k: v for k, v in line_datasets(datasets).items() if len(vector_components(v)) == 3 and not is_position(v)}
     if not vec:
-        st.info("PVI needs a vector dataset (three components)")
+        st.info("PVI needs a vector with three components, such as B, E or V. Load one on the Load Data page.")
         return
     keys = sorted(vec, key=lambda k: (vec[k].attrs.get('label') != 'B', k))
     bar = control_row()
@@ -45,7 +45,7 @@ def render_pvi_analysis(datasets: dict, info: dict, subsample_pts: int):
     grid_t, vals, dt = on_uniform_grid(df, comps)
     pvi, rms = pvi_series(vals, int(lag), window)
     if not len(pvi):
-        st.error("Not enough data for this lag")
+        st.error("The data are shorter than this lag. Choose a smaller lag or load a longer interval.")
         return
     t_mid = grid_t[:-lag] + pd.Timedelta(seconds=lag * dt / 2)
     events, n_events = pvi_events(pvi, t_mid.values, threshold, dt)

@@ -87,7 +87,7 @@ def render_summary_analysis(datasets: dict, info: dict, subsample_pts: int):
                          else str(c), 'Unit': df.attrs.get('unit', ''), 'Mean': f"{f.mean():.4g}", 'σ': f"{f.std(ddof=1):.4g}",
                          'Min': f"{f.min():.4g}", 'Max': f"{f.max():.4g}", 'Skewness': f"{sst.skew(f):.2f}",
                          'Flatness': f"{sst.kurtosis(f, fisher=False):.2f}",
-                         'τ_c [s]': f"{correlation_time(x, dt):.3g}"})
+                         'τ_c [s]': f"{tau:.3g}" if np.isfinite(tau := correlation_time(x, dt)) else "> interval"})
     if rows:
         tables["Variables"] = pd.DataFrame(rows)
         st.dataframe(tables["Variables"], hide_index=True, width="stretch")

@@ -136,9 +136,14 @@ def parse_number(text: str) -> float:
     s = text.strip().replace('−', '-').replace(' ', '')
     if ',' in s and '.' not in s:
         s = s.replace(',', '.')
-    if m := re.fullmatch(r'10\^\(?([+-]?\d+(?:\.\d+)?)\)?', s):
-        return 10.0 ** float(m.group(1))
-    return float(s)
+    try:
+        m = re.fullmatch(r'10\^\(?([+-]?\d+(?:\.\d+)?)\)?', s)
+        v = 10.0 ** float(m.group(1)) if m else float(s)
+    except OverflowError:
+        raise ValueError(s) from None
+    if not np.isfinite(v):              # 'inf' and 'nan' are numbers for Python, not for an axis
+        raise ValueError(s)
+    return v
 
 
 def parse_time(text: str, first_ns: float) -> float:

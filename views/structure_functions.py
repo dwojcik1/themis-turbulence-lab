@@ -23,7 +23,7 @@ def render_sf_analysis(datasets: dict, info: dict, subsample_pts: int):
     from plots import lab_style, auto_legend, gaussian_line, RANGE_COLORS, COMPONENT_COLORS
     lines = {k: v for k, v in line_datasets(datasets).items() if not is_position(v)}
     if not lines:
-        st.info("Needs a time series dataset")
+        st.info("Structure functions need a time series, such as B, E, V, density or temperature. Load one on the Load Data page.")
         return
     keys = sorted(lines, key=lambda k: (lines[k].attrs.get('label') not in ('B', 'E'), k))
     bar = control_row()

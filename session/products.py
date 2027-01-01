@@ -4,7 +4,7 @@ Products of one probe, cached for every user of this server.
 
 import streamlit as st
 
-from errors import DataError
+from errors import NoData
 from themis_data import INSTRUMENTS, craft
 
 
@@ -19,9 +19,8 @@ def load_product(inst: str, rate: str, probe: str, trange: tuple, coord: str, sp
 def coverage_of_day(inst: str, probe: str, day: str) -> dict:
     from themis_data import day_coverage
     cov = day_coverage(inst, probe, day)
-    if not cov:      # raised, not returned, so that a failed download is not cached as "no data"
-        raise DataError(f"No {INSTRUMENTS[inst].short} data found for {craft(probe)} on {day}, or the data "
-                        "server did not answer")
+    if not cov:
+        raise NoData(f"{craft(probe)} has no {INSTRUMENTS[inst].short} data on {day}", "Choose another day or probe.")
     return cov
 
 

@@ -17,7 +17,7 @@ from datetime import date
 import numpy as np
 import pandas as pd
 
-from errors import DataError
+from errors import DamagedFile, DataError, NoData, Unreachable, explained
 
 log = logging.getLogger(__name__)
 
@@ -28,6 +28,7 @@ os.environ.setdefault('SPEDAS_DATA_DIR', os.path.join(APP_DIR, '.cache', 'spedas
 
 R_E_KM = 6371.2
 MISSION_START = date(2007, 2, 18)
+THEMIS_SERVER = "https://themis.ssl.berkeley.edu/data/themis/"
 
 PROBES = {
     'a': 'THEMIS A (P5)',
@@ -113,7 +114,7 @@ def expected_samples(spec: dict, seconds: float) -> float:
 
 
 @contextmanager
-def _reading(what: str):
+def _reading(what: str, hint: str = ''):
     """Report a failure inside PySPEDAS or cdflib as a DataError, with the cause in the log. They have no error class
     of their own: a damaged file raises a KeyError, a UnicodeDecodeError, a zlib.error, ..."""
     try:
@@ -122,7 +123,7 @@ def _reading(what: str):
         raise
     except Exception as e:
         log.exception("Cannot read %s", what)
-        raise DataError(f"{what} could not be read ({type(e).__name__})") from e
+        raise DamagedFile(f"{what} could not be read ({type(e).__name__})", hint) from e
 
 
 # Conversion
@@ -152,13 +153,13 @@ def _frame(entry: dict, columns, t0: pd.Timestamp, t1: pd.Timestamp) -> pd.DataF
 
 def _need(data: dict, name: str, what: str) -> dict:
     if name not in data:
-        raise DataError(f"no {what} in the files for this day")
+        raise NoData(f"the files of this day hold no {what}")
     return data[name]
 
 
 def _nonempty(df: pd.DataFrame, what: str) -> pd.DataFrame:
     if df.empty or not np.isfinite(df.to_numpy(dtype=np.float64)).any():
-        raise DataError(f"no {what} in this interval")
+        raise NoData(f"no {what} in this interval")
     return df
 
 
@@ -212,6 +213,20 @@ def _energy_spectra(entry: dict, t0: pd.Timestamp, t1: pd.Timestamp):
     return df
 
 
+def no_file(inst: str, probe: str, start, end) -> DataError:
+    """Why PySPEDAS returned nothing: it writes a failed download to its log and raises no error."""
+    import requests
+    short, (_, have) = INSTRUMENTS[inst].short, cached_days(inst, probe, start, end)
+    if have:
+        return NoData(f"the {short} files of this interval do not hold these data")
+    try:
+        if requests.head(THEMIS_SERVER, timeout=10, allow_redirects=True).status_code >= 500:
+            raise requests.exceptions.ConnectionError
+    except requests.exceptions.RequestException:
+        return Unreachable("the THEMIS data server at UC Berkeley could not be reached")
+    return NoData(f"the THEMIS data server has no {short} file of {craft(probe)} for this interval")
+
+
 # Loader
 
 def load(inst: str, rate: str, probe: str, trange, coord: str = 'gse', species: str = 'i') -> dict:
@@ -239,6 +254,8 @@ def load(inst: str, rate: str, probe: str, trange, coord: str = 'gse', species: 
         fn = themis.fgm if inst == 'fgm' else themis.scm
         with _reading(f"the {spec.short} file"):
             data = fn(level='l2', varnames=[name], **common) or {}
+        if not data:
+            raise no_file(inst, p, t0, t1)
         df = _nonempty(_frame(_need(data, name, f"{spec.short} {rate}"), 'xyz', t0, t1), f"{spec.short} {rate} data")
         out[spec.short] = _vector(df, 'B')
         out[spec.short].attrs.update(kind='vector', label='B', unit='nT')
@@ -246,6 +263,8 @@ def load(inst: str, rate: str, probe: str, trange, coord: str = 'gse', species: 
         name = f"th{p}_{rate}_dot0_{coord}"
         with _reading("the EFI file"):
             data = themis.efi(level='l2', varnames=[name], **common) or {}
+        if not data:
+            raise no_file(inst, p, t0, t1)
         df = _nonempty(_frame(_need(data, name, f"EFI {rate}"), 'xyz', t0, t1), f"EFI {rate} data")
         out['EFI'] = _vector(df, 'E')
         out['EFI'].attrs.update(kind='vector', label='E', unit='mV/m')
@@ -258,6 +277,8 @@ def load(inst: str, rate: str, probe: str, trange, coord: str = 'gse', species: 
                       f"{pre}_en_eflux"]
         with _reading("the ESA file"):
             data = themis.esa(level='l2', varnames=names, **common) or {}
+        if not data:
+            raise no_file(inst, p, t0, t1)
         for s in sp_list:
             pre = f"th{p}_pe{s}{rate}"
             who = 'Ion' if s == 'i' else 'Electron'
@@ -283,6 +304,8 @@ def load(inst: str, rate: str, probe: str, trange, coord: str = 'gse', species: 
         pad = [str(t0 - pd.Timedelta(minutes=2)), str(t1 + pd.Timedelta(minutes=2))]
         with _reading("the STATE file"):
             data = themis.state(varnames=[name], probe=p, notplot=True, trange=pad) or {}
+        if not data:
+            raise no_file(inst, p, t0, t1)
         df = _frame(_need(data, name, "STATE position"), 'xyz', t0 - pd.Timedelta(minutes=2),
                     t1 + pd.Timedelta(minutes=2))
         df = _nonempty(df, "STATE position") / R_E_KM
@@ -355,6 +378,8 @@ def day_coverage(inst: str, probe: str, day: str) -> dict:
     fn = {'fgm': themis.fgm, 'scm': themis.scm, 'efi': themis.efi, 'esa': themis.esa}[inst]
     with _reading(f"the {INSTRUMENTS[inst].short} file"):
         data = fn(level='l2', probe=p, trange=tr, varnames=list(names.values()), notplot=True) or {}
+    if not data:
+        raise no_file(inst, p, d0, d0 + pd.Timedelta(days=1))
     out = {}
     for r, name in names.items():
         if name not in data:
@@ -388,16 +413,19 @@ def _omni_day(day: pd.Timestamp):
     t0 = day.strftime('%Y%m%dT000000Z')
     t1 = (day + pd.Timedelta(days=1)).strftime('%Y%m%dT000000Z')
     url = f"{CDAWEB_REST}/OMNI_HRO_1MIN/data/{t0},{t1}/{','.join(OMNI_VARS)}"
-    r = requests.get(url, params={'format': 'cdf'}, headers={'Accept': 'application/json'}, timeout=60)
-    if r.status_code == 404:          # CDAWeb answers 404 for a range with no data
-        return None
-    r.raise_for_status()
-    files = [f['Name'] for f in r.json().get('FileDescription', []) if f.get('Name')]
-    if not files:
-        return None
-    with tempfile.NamedTemporaryFile(suffix='.cdf', delete=False) as tmp:
-        resp = requests.get(files[0], timeout=120)
+    try:
+        r = requests.get(url, params={'format': 'cdf'}, headers={'Accept': 'application/json'}, timeout=(10, 60))
+        if r.status_code == 404:          # CDAWeb answers 404 for a range with no data
+            return None
+        r.raise_for_status()
+        files = [f['Name'] for f in r.json().get('FileDescription', []) if f.get('Name')]
+        if not files:
+            return None
+        resp = requests.get(files[0], timeout=(10, 120))
         resp.raise_for_status()
+    except requests.exceptions.RequestException as e:
+        raise explained(e, "OMNI solar wind at CDAWeb") from e
+    with tempfile.NamedTemporaryFile(suffix='.cdf', delete=False) as tmp:
         tmp.write(resp.content)
         path = tmp.name
     try:
@@ -496,7 +524,8 @@ def read_cdf(raw: bytes) -> dict:
         tmp.write(raw)
         path = tmp.name
     try:
-        with _reading("the uploaded file"):
+        with _reading("the uploaded file", "Download the file again from where you got it, "
+                                            "and check that it opens in another program, such as Autoplot."):
             cdf = cdflib.CDF(path)
             info = cdf.cdf_info()
             names = list(info.zVariables) + list(info.rVariables)
@@ -506,7 +535,8 @@ def read_cdf(raw: bytes) -> dict:
                 if isinstance(d, str) and d in names and d != v:
                     groups.setdefault(d, []).append(v)
         if not groups:
-            raise DataError("no variable in the file names a time axis (DEPEND_0)")
+            raise NoData("no variable in the file names its time axis (DEPEND_0)", "Choose a CDF file that follows the ISTP "
+                         "conventions, as those of CDAWeb do.")
         out = {}
         for tvar, members in groups.items():
             with _reading(f"the time axis {tvar}"):
@@ -548,7 +578,8 @@ def read_cdf(raw: bytes) -> dict:
                     df.attrs.update(instrument='CDF', rate='', probe='', level='', coord=coord if arr.ndim == 2 else '')
                     out[v] = df
         if not out:
-            raise DataError("no time series with one value or a 3- or 4-component vector per time")
+            raise NoData("the file has no time series with one value or a 3- or 4-component vector per time",
+                         "Choose another CDF file, or load the data with the form.")
         return out
     finally:
         os.unlink(path)

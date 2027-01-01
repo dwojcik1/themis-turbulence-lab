@@ -4,10 +4,11 @@ Upload of a CDF file on the Load Data page.
 
 import streamlit as st
 
-from errors import LOAD_ERRORS
+from errors import LOAD_ERRORS, explained
 from session.loading import forget_page_settings
 from session.request import go_to
 from ui.form_parts import step_heading
+from ui.messages import show_problem
 
 
 @st.cache_data(show_spinner=False, max_entries=4)
@@ -29,7 +30,7 @@ def render_upload_form():
         with st.spinner("Reading the file"):
             found = _read_upload(up.getvalue())
     except LOAD_ERRORS as e:
-        st.error(f"Could not read the file: {e}")
+        show_problem("The file was not opened", explained(e))
         return
     step_heading(2, "Variables")
     names = list(found)

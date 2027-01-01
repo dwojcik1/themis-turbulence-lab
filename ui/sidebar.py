@@ -8,6 +8,7 @@ from palettes import DEFAULT_PALETTE, PALETTE_HELP, PALETTE_NAMES, swatch_html
 from session.loading import shift_request
 from session.positions import region_label
 from session.request import common_value, go_to, interval_text, item_label, request_summary, share_link, share_params
+from ui.messages import show_problem
 from ui.mission_info import view_mission_modal
 from ui.text import duration_text
 
@@ -82,9 +83,9 @@ def render_sidebar():
                         shift_request(+1)
                     st.rerun()
             if missing := st.session_state.get('load_warnings'):
-                st.caption("Not loaded: " + "; ".join(missing))
+                st.caption("Not loaded: " + "; ".join(map(str, missing)))
             if err := st.session_state.pop('sidebar_error', None):
-                st.caption(f"Could not load that window: {err}")
+                show_problem("That window was not loaded", err, st.warning)
             if st.button("New Request", width="stretch", help="Back to the data form, filled in with this request"):
                 go_to('load')
 

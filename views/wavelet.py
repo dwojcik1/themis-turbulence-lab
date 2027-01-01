@@ -41,6 +41,16 @@ def _wavelet_input(df, cols, max_samples: int = 1 << 16):
     return times, np.ascontiguousarray(values, dtype=np.float64), float(dt * factor), factor
 
 
+def _in_long_gap(missing: np.ndarray, longest: int = 3) -> np.ndarray:
+    """Samples in runs of more than longest missing ones. Shorter runs are interpolated, as where the data rate is
+    lower for a part of the interval."""
+    edges = np.flatnonzero(np.diff(np.r_[False, missing, False].astype(np.int8)))
+    out = np.zeros(len(missing), dtype=bool)
+    for a, b in zip(edges[::2], edges[1::2]):
+        out[a:b] = b - a > longest
+    return out
+
+
 def _wavelet_marks(info) -> list:
     """[(label, frequency)] of f_ci, f_LH, f_ce/2 and f_ce once the plasma parameters are known."""
     plasma = plasma_params(info)
@@ -66,7 +76,7 @@ def render_wavelet_analysis(datasets: dict, info: dict, subsample_pts: int):
     from plots import wavelet_figure, COMPONENT_COLORS
     lines = {k: v for k, v in line_datasets(datasets).items() if not is_position(v)}
     if not lines:
-        st.info("Wavelet spectrograms need a time series (B, E, V).")
+        st.info("The wavelet spectrogram needs a time series, such as B, E or V. Load one on the Load Data page.")
         return
     keys = sorted(lines, key=lambda k: (lines[k].attrs.get('label') not in ('B', 'E'), k))
     bar = control_row()
@@ -92,11 +102,11 @@ def render_wavelet_analysis(datasets: dict, info: dict, subsample_pts: int):
                                 help="Divide each frequency by its time average, so short wave bursts stand out")
         n_freq = st.number_input("Number of Frequencies", 30, 160, 80, 10, key=widget_key("wav_nf"))
     if f_hi <= f_lo:
-        st.error("The highest frequency must be above the lowest")
+        st.error("The highest frequency must be above the lowest. Change Lowest or Highest.")
         return
     with st.spinner("Computing the wavelet transform"):
         freqs, power, coi = _wavelet(values, dt, float(f_lo), float(f_hi), int(n_freq))
-    gap = ~np.all(np.isfinite(values), axis=1)
+    gap = _in_long_gap(~np.all(np.isfinite(values), axis=1))
     if gap.any():
         power = power.copy()
         power[:, gap] = np.nan

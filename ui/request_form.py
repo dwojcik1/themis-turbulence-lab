@@ -10,6 +10,7 @@ from session.request import TIME_FORMAT, go_to, item_label, request_item, reques
 from themis_data import COORDS, INSTRUMENTS, PROBES, SPECIES, probe_choice, rate_label
 from ui.availability import rate_kind, render_availability
 from ui.form_parts import step_heading, time_range_inputs
+from ui.messages import show_problem
 from ui.text import duration_text
 
 INSTRUMENT_DESC = {
@@ -113,7 +114,7 @@ def render_themis_form():
     trange = (start.strftime(TIME_FORMAT), end.strftime(TIME_FORMAT))
     current = [request_item(inst_key, rate, species, p, coord, trange) for p in probes] if end > start else []
     if end <= start:
-        st.error("The end must be after the start")
+        st.error("The end must be after the start. Change one of the two.")
     else:
         note = f"Duration {duration_text(start, end)}"
         if rate_kind(inst_key, rate) == 'burst':
@@ -153,8 +154,8 @@ def render_themis_form():
         st.caption(f"{len(files)} day file{'s' if len(files) != 1 else ''}, "
                    + ("all in the local cache" if not missing else "to download" if missing == len(files) else
                       f"{missing} to download"))
-    for p in problems:
-        st.warning(p)
+    if problems:
+        show_problem("This request cannot be loaded", problems, st.warning)
 
     label = f"Load {len(items)} Products" if len(items) > 1 else \
         f"Load {INSTRUMENTS[items[0]['inst']].short} Data" if items else "Load Data"
@@ -167,6 +168,6 @@ def render_themis_form():
                 st.session_state["load_list"] = [dict(it) for it in items]
             go_to('ts')
         else:
-            st.error("Nothing could be loaded. " + "; ".join(errors))
+            show_problem("The data were not loaded", errors)
     st.markdown("<div class='form-note'>Loaded data last for this session only. Export what you want to keep.</div>",
                 unsafe_allow_html=True)

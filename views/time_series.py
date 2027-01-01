@@ -8,6 +8,7 @@ from themis_data import craft
 from ui.controls import control_row, page_head
 from ui.datasets import dataset_line, interval_title, probe_name, title_span, valid_datasets
 from ui.drawing import panel_time, panel_title, spectrogram_panel, subsampled
+from ui.messages import show_problem
 from ui.plot_pages import PAGE_TITLES
 from ui.plot_state import show_figure, show_notes, time_axis_choice, widget_key
 
@@ -34,8 +35,8 @@ def _line_panel(key, df, subsample_pts):
 def render_time_series_analysis(datasets: dict, info: dict, subsample_pts: int):
     from plots import curves, plot_time_series, plot_stack, plot_spectrogram
     page_head(PAGE_TITLES['render_time_series_analysis'])
-    for warning in st.session_state.get('load_warnings') or []:
-        st.warning(f"Not loaded: {warning}")
+    if missing := st.session_state.get('load_warnings'):
+        show_problem("Not everything was loaded", missing, st.warning)
     valid = valid_datasets(datasets)
     layout = "One Figure"
     if len(valid) > 1:

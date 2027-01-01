@@ -4,9 +4,10 @@ What data exist on a day, at every data rate.
 
 import streamlit as st
 
-from errors import LOAD_ERRORS
+from errors import LOAD_ERRORS, explained
 from session.products import coverage_of_day
 from themis_data import INSTRUMENTS, craft, rate_label
+from ui.messages import show_problem
 from ui.text import duration_text
 
 
@@ -75,9 +76,9 @@ def render_availability(start, end, probes: list, inst_key: str):
                 try:
                     cov = coverage_of_day(inst_key, probe, day)
                 except LOAD_ERRORS as e:
-                    failed[(inst_key, probe, day)] = str(e)
+                    failed[(inst_key, probe, day)] = explained(e)
         if not cov:
-            st.caption(f"{failed[(inst_key, probe, day)]}. Try another day or probe, or try again.")
+            show_problem(f"The availability of {inst.short} is not known", failed[(inst_key, probe, day)], st.warning)
             if st.button("Try Again", key=f"cov_again_{inst_key}_{probe}_{day}"):
                 failed.pop((inst_key, probe, day), None)
                 st.rerun()

@@ -96,7 +96,21 @@ def _energy_map(df, max_cols: int) -> tuple:
     with np.errstate(divide='ignore', invalid='ignore'):
         z = np.log10(np.where(values > 0, values, np.nan)).T
     order = np.argsort(energies)
-    return times, energies[order], z[order]
+    return _empty_gaps(times, z[order], energies[order])
+
+
+def _empty_gaps(times, z, energies) -> tuple:
+    """(times, energies, z) with an empty column at both ends of every gap. Without them Plotly stretches the last
+    spectrum before a gap and the first one after it until they meet."""
+    t = times.values.astype('datetime64[ns]').astype(np.int64)
+    step = np.diff(t)
+    gaps = np.nonzero(step > 3 * np.median(step))[0] if len(step) > 2 else []
+    if not len(gaps):
+        return times, energies, z
+    dt = int(np.median(step))
+    at = np.repeat(gaps + 1, 2)
+    t = np.insert(t, at, np.column_stack([t[gaps] + dt, t[gaps + 1] - dt]).ravel())
+    return type(times)(t.astype('datetime64[ns]')), energies, np.insert(z, at, np.nan, axis=1)
 
 
 def _log_step(lo: float, hi: float):

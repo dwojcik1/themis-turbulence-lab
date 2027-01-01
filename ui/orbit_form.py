@@ -5,12 +5,13 @@ The orbit preview on the Load Data page.
 import numpy as np
 import streamlit as st
 
-from errors import LOAD_ERRORS
+from errors import LOAD_ERRORS, DataError, explained
 from session.products import load_product
 from session.request import TIME_FORMAT
 from themis_data import PROBES, craft, probe_choice
 from ui.drawing import earth_image
 from ui.form_parts import step_heading, time_range_inputs
+from ui.messages import show_problem
 from ui.plot_state import show_figure
 
 PROBE_COLORS = {'a': '#d62728', 'b': '#e6a100', 'c': '#2ca02c', 'd': '#1f77b4', 'e': '#9467bd'}
@@ -24,7 +25,7 @@ def _orbit_tracks(probes: tuple, trange: tuple, coord: str) -> dict:
         try:
             out[p] = load_product('state', 'pos', p, trange, coord)['Position']
         except LOAD_ERRORS as e:
-            out[p] = str(e)
+            out[p] = explained(e, craft(p))
     return out
 
 
@@ -49,7 +50,7 @@ def render_orbit_form():
     st.caption("In the tail seasons of 2008 and 2009 the probes had orbits of 1, 2 and 4 days; the ARTEMIS probes "
                "take about a month to circle the Earth with the Moon. Up to 31 days.")
     if days <= 0:
-        st.error("The end must be after the start")
+        st.error("The end must be after the start. Change one of the two.")
     elif days > 31:
         st.warning(f"The interval is {days:.0f} days long. Choose at most 31 days.")
     if not probes:
@@ -77,8 +78,8 @@ def render_orbit_form():
     errors = []
     span = 15.0
     for p, df in tracks.items():
-        if isinstance(df, str):
-            errors.append(f"{PROBES[p]}: {df}")
+        if isinstance(df, DataError):
+            errors.append(df)
             continue
         xyz = df[['X', 'Y', 'Z']].to_numpy()
         span = max(span, float(np.nanmax(np.abs(xyz[:, [h, v]]))) + 3)
@@ -100,8 +101,8 @@ def render_orbit_form():
     fig.update_xaxes(range=xr, scaleanchor='y', scaleratio=1, constrain='domain')
     fig.update_yaxes(range=[-span, span], constrain='domain')
     show_figure(auto_legend(fig, width=900), "orbits", scope=f"{plane}/{crd}")
-    for e in errors:
-        st.warning(f"Not loaded: {e}")
+    if errors:
+        show_problem("Not every orbit was loaded", errors, st.warning)
     st.caption("STATE positions, 1 min. Dots mark the end of each track. X points to the Sun, which is on the left "
                "in the XY and XZ planes. Boundaries: Shue et al. (1998) magnetopause and Fairfield (1971) bow shock "
                "for average solar wind (P_dyn 2 nPa, B_z 0).")

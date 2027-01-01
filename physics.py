@@ -2,15 +2,17 @@
 physics.py - Analysis
 
 Spectra, wavelets, statistics, increments, phase coherence, cascade rate, plasma parameters, boundary models.
-Nothing here is cached: streamlit_app.py caches the results with the data hashed.
+Nothing here is cached: the pages in views/ cache the results.
 """
 
+import os
+import threading
 from dataclasses import dataclass
 from typing import Dict, Optional, Tuple
 
 import numpy as np
 
-from errors import DataError
+from errors import TOO_SHORT, DataError
 
 
 @dataclass
@@ -32,11 +34,11 @@ def compute_psd_welch(data: np.ndarray, times: np.ndarray) -> PSDResult:
     ok = np.isfinite(data) & ~np.isnat(times)
     data, times = data[ok], times[ok]
     if len(data) < 16:
-        raise DataError("fewer than 16 valid samples")
+        raise DataError(f"only {len(data)} valid samples, and a spectrum needs at least 16", TOO_SHORT)
     step = np.diff(times).astype('timedelta64[ns]').astype(float) / 1e9
     dt = np.median(step[step > 0]) if (step > 0).any() else 0
     if not dt:
-        raise DataError("the times do not increase")
+        raise DataError("the times of the data do not increase", "The file is not usable for a spectrum. Choose another dataset.")
     blocks = np.split(data, np.nonzero(step > 1.5 * dt)[0] + 1)
     nperseg = max(min(max(map(len, blocks)) // 4, 16384), 64)
     overlap = nperseg // 2
@@ -47,7 +49,7 @@ def compute_psd_welch(data: np.ndarray, times: np.ndarray) -> PSDResult:
             spectra.append(p)
             windows.append((len(block) - overlap) // (nperseg - overlap))
     if not spectra:
-        raise DataError(f"no stretch without gaps is {nperseg} samples long")
+        raise DataError(f"the longest stretch without a gap is too short: a spectrum needs {nperseg} samples in a row", TOO_SHORT)
     return PSDResult(f, np.average(spectra, axis=0, weights=windows), 1 / dt, nperseg, int(sum(windows)))
 
 
@@ -56,12 +58,12 @@ def find_target_alpha_range(f: np.ndarray, p: np.ndarray, target_alpha: float = 
     """Widest frequency range whose spectral index is target_alpha within the tolerance.
 
     Every min_decades-wide stretch inside it must have a slope within local_tolerance, so a range cannot straddle
-    a break. Returns (f_min, f_max, slope); raises ValueError, naming the closest slope, when nothing qualifies.
+    a break. Returns (f_min, f_max, slope); raises DataError, naming the closest slope, when nothing qualifies.
     """
     x, y = log_bin_spectrum(f, p)
     m = max(4, int(round(min_decades * 20)) + 1)      # points in the shortest range
     if len(x) < m:
-        raise DataError("the spectrum is too short for a fit")
+        raise DataError("the spectrum is too short for a fit", TOO_SHORT)
 
     def slope(i, j):
         dx = x[i:j] - x[i:j].mean()
@@ -79,7 +81,8 @@ def find_target_alpha_range(f: np.ndarray, p: np.ndarray, target_alpha: float = 
     if best is None:
         k = int(np.argmin(np.abs(local - target_alpha)))
         raise DataError(f"no part of this spectrum at least {min_decades:g} decades wide has α = {target_alpha:.2f} "
-                         f"± {tolerance:g}; the closest slope is {local[k]:.2f}, near {10 ** x[k + m // 2]:.3g} Hz")
+                         f"± {tolerance:g}; the closest slope is {local[k]:.2f}, near {10 ** x[k + m // 2]:.3g} Hz",
+                        "Look for that slope instead, or allow a larger difference with Within ±.")
     return float(10 ** best[0]), float(10 ** best[1]), best[2]
 
 
@@ -249,7 +252,7 @@ def extended_statistics(x: np.ndarray, dt: float) -> Dict[str, float]:
     finite = x[np.isfinite(x)]
     n = len(finite)
     if n < 4:
-        raise DataError(f"Insufficient data points: {n}")
+        raise DataError(f"only {n} valid samples, and the statistics need at least 4", TOO_SHORT)
     mean = float(np.mean(finite))
     std = float(np.std(finite, ddof=1))
     p = np.percentile(finite, [1, 5, 25, 50, 75, 95, 99])
@@ -731,7 +734,7 @@ def fit_range(f: np.ndarray, p: np.ndarray, lo: float, hi: float):
     x, y = log_bin_spectrum(f, p)
     m = (x >= np.log10(lo) - 1e-9) & (x <= np.log10(hi) + 1e-9)
     if m.sum() < 3:
-        raise DataError("fewer than 3 points in range")
+        raise DataError("the range holds fewer than 3 points of the averaged spectrum", "Make the range wider.")
     r = stats.linregress(x[m], y[m])
     return float(r.slope), float(r.stderr), float(10 ** r.intercept)
 
@@ -924,7 +927,11 @@ def classify_region(pos_gse: np.ndarray, pos_gsm: np.ndarray, pdyn: np.ndarray, 
             'r': r_gsm}
 
 
-_IGRF_DIR = __import__('os').path.join(__import__('os').path.dirname(__file__), 'assets', 'igrf')
+_IGRF_DIR = os.path.join(os.path.dirname(__file__), 'assets', 'igrf')
+
+
+# geopack keeps the date and the dipole tilt in variables of its module, which all users of the app share
+_geopack_lock = threading.Lock()
 
 
 def _geopack():
@@ -973,6 +980,11 @@ def tsyganenko_t96(times: np.ndarray, pos_gsm: np.ndarray, pdyn: np.ndarray, dst
     pdyn (nPa), dst (nT, SYM-H as its proxy), by and bz (GSM, nT) are the upstream conditions at the same times.
     external=False gives IGRF alone. Returns GSM and GSE components and the dipole tilt in degrees.
     """
+    with _geopack_lock:
+        return _t96(times, pos_gsm, pdyn, dst, by, bz, external)
+
+
+def _t96(times, pos_gsm, pdyn, dst, by, bz, external) -> Dict[str, np.ndarray]:
     geopack, t96 = _geopack()
     t_unix = np.asarray(times, dtype='datetime64[ns]').astype(np.int64) / 1e9
     n = len(t_unix)

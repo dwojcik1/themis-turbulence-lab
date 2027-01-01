@@ -5,13 +5,14 @@ Plasma Parameters.
 import numpy as np
 import streamlit as st
 
-from errors import DataError, LOAD_ERRORS
+from errors import LOAD_ERRORS, combined, explained, NoData
 from session.plasma import known_plasma, mean_over
 from session.products import load_product
 from themis_data import craft, rate_label
 from ui.controls import compute_plasma_button, pick_context, server_only
 from ui.datasets import interval_title, title_span
 from ui.drawing import html_symbol, subsample
+from ui.messages import show_problem
 from ui.plot_state import details_area, plot_suffix, show_figure, show_notes, widget_key
 
 
@@ -26,14 +27,14 @@ def _plasma_series(probe: str, trange: tuple):
         try:
             m = load_product('esa', rate, probe, trange, 'gse', 'ie')
         except LOAD_ERRORS as e:
-            errors.append(f"{rate_label('esa', rate)}: {e}")
+            errors.append(explained(e, f"ESA {rate_label('esa', rate)}"))
             continue
         if np.isfinite(m['Ion density']['N']).sum() > 1:
             break
-        errors.append(f"{rate_label('esa', rate)}: no valid ion density")
+        errors.append(NoData(f"ESA {rate_label('esa', rate)}: no valid ion density"))
         m = None
     if m is None:
-        raise DataError("no ESA moments for this interval (" + "; ".join(errors) + ")")
+        raise combined(errors, "no usable ESA moments for this interval")
     n_i = m['Ion density']['N']
     index = n_i.index
     gap = 1.5 * pd.Series(index).diff().median()
@@ -43,13 +44,13 @@ def _plasma_series(probe: str, trange: tuple):
         try:
             fgm = load_product('fgm', fgm_rate, probe, trange, 'gse')['FGM']
         except LOAD_ERRORS as e:
-            errors.append(f"FGM {fgm_rate}: {e}")
+            errors.append(explained(e, f"FGM {fgm_rate}"))
             continue
         b = mean_over(index, fgm[['Bx', 'By', 'Bz', 'Bt']])
         if np.isfinite(b[:, 3]).mean() > 0.9:
             break
     if b is None:
-        raise DataError("no FGM data for this interval (" + "; ".join(errors) + ")")
+        raise combined(errors, "no FGM data for this interval")
     pos = lambda x: np.where(np.asarray(x, dtype=float) > 0, np.asarray(x, dtype=float), np.nan)
     with np.errstate(invalid='ignore', divide='ignore'):
         params = plasma_parameters(pos(b[:, 3]), pos(n_i), pos(at(m['Electron density']['N'])),
@@ -101,11 +102,12 @@ def _render_plasma_series(info, params: dict, chosen: list, medians: bool):
         with st.spinner("Computing the parameters at every ESA sample"):
             frame, units, source = _plasma_series(probe, trange)
     except LOAD_ERRORS as e:
-        st.error(str(e))
+        show_problem("The parameters were not computed against time", explained(e))
         return
     empty = [n for n in chosen if not np.isfinite(frame[n]).any()]
     for n in empty:
-        st.warning(f"{n}: no valid values in this interval")
+        st.warning(f"{n} is not plotted: the data it needs have no valid values in this interval. Try another interval"
+                   ".")
     shown = [n for n in chosen if n not in empty]
     if not shown:
         return

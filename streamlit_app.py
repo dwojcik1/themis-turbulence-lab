@@ -11,6 +11,7 @@ import figure_settings
 from session.loading import open_link, sync_link
 from session.request import go_to
 from styles import apply_custom_css
+from ui.messages import guarded
 from ui.plot_pages import PAGE_TITLES, analysis_page
 from ui.sidebar import render_sidebar
 from views.cascade import render_cascade_analysis
@@ -75,8 +76,10 @@ def main():
         go_to('load')
     if err := st.session_state.pop('link_error', None):
         st.error(err)
-    render_sidebar()
-    nav.run()
+    with guarded("The sidebar"):
+        render_sidebar()
+    with guarded("This page"):
+        nav.run()
 
 
 if __name__ == "__main__":

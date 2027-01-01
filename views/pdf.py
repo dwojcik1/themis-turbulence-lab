@@ -10,6 +10,7 @@ from ui.controls import clamp_state, control_row, options_button, pick_dataset, 
 from ui.datasets import (cadence_of, column_symbol, interval_statistics, interval_title, line_datasets, probe_name,
                          title_span, valid_datasets, variable_order, vector_components)
 from ui.drawing import on_uniform_grid
+from ui.messages import show_problem
 from ui.plot_state import details_area, show_figure, show_notes, widget_key
 
 
@@ -81,7 +82,7 @@ def render_pdf_analysis(datasets: dict, info: dict, subsample_pts: int):
         x = df[col].to_numpy(dtype=np.float64)
     finite = x[np.isfinite(x)]
     if len(finite) < 10:
-        st.error("Too few valid samples")
+        st.error(f"Too few valid samples ({len(finite)}): a PDF needs at least 10. Load a longer interval or a higher data rate.")
         return
     plot_type = bar.segmented_control("Estimate", ["Histogram", "Kernel", "Both"], default="Histogram",
                                       key=widget_key("pdf_type"), required=True)
@@ -134,4 +135,4 @@ def render_pdf_analysis(datasets: dict, info: dict, subsample_pts: int):
                        + (" Turbulence intensity Ti = 100 σ/|⟨x⟩| (Fuchs et al. 2022, Phys. Fluids 34, 101801)."
                           if extra else ""))
         except DataError as e:
-            st.error(f"Statistics: {e}")
+            show_problem("The statistics were not computed", e)

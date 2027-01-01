@@ -7,6 +7,9 @@ import re
 import numpy as np
 import streamlit as st
 
+from errors import DataError
+
+GRID_SAMPLES = 4_000_000     # on a uniform grid with its gaps, about 100 MB for a vector
 DRAWN_POINTS = 100_000       # points per time-series plot; every time bin keeps its minimum and maximum
 
 
@@ -73,8 +76,9 @@ def on_uniform_grid(df, cols):
     t_ns = df.index.values.astype('datetime64[ns]').astype('int64')
     dt = float(np.median(np.diff(t_ns[:20_000]))) / 1e9 if len(t_ns) > 1 else 1.0
     n = int(round((t_ns[-1] - t_ns[0]) / (dt * 1e9))) + 1
-    if n > 3 * len(t_ns) + 10:
-        return df.index, df[cols].to_numpy(dtype=np.float64), dt
+    if n > max(3 * len(t_ns) + 10, GRID_SAMPLES):
+        raise DataError(f"the data fill only {100 * len(t_ns) / n:.2g} % of this interval, and the gaps are too long to "
+                        "analyze it in one piece", "Load one stretch of data at a time, for example a single burst interval.")
     grid = np.full((n, len(cols)), np.nan)
     slot = np.clip(np.round((t_ns - t_ns[0]) / (dt * 1e9)).astype(np.int64), 0, n - 1)
     grid[slot] = df[cols].to_numpy(dtype=np.float64)

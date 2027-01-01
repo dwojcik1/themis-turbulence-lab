@@ -5,13 +5,14 @@ Location and Solar Wind: region, upstream conditions and the T96 model field.
 import numpy as np
 import streamlit as st
 
-from errors import LOAD_ERRORS
+from errors import LOAD_ERRORS, explained
 from session.positions import ORBIT_PAD_H, most_common, region_result
 from session.request import interval_text
 from themis_data import craft
 from ui.controls import control_row, page_head, server_only
 from ui.datasets import interval_title
 from ui.drawing import earth_image
+from ui.messages import show_problem
 from ui.orbit_form import PROBE_COLORS
 from ui.plot_pages import PAGE_TITLES
 from ui.plot_state import show_figure, show_notes, widget_key
@@ -66,7 +67,7 @@ def render_context_page(datasets: dict, info: dict, subsample_pts: int):
                     cache[(p, trange)] = region_result(p, trange)
                 fresh = True
             except LOAD_ERRORS as e:
-                st.warning(f"{craft(p)}: {e}")
+                show_problem(f"The location of {craft(p)} is not available", explained(e), st.warning)
                 continue
         results[p] = cache[(p, trange)]
     if not results:
