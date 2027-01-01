@@ -5,6 +5,7 @@ Plotly figures in one white publication style. They are drawn through figure_set
 palette, the font, the ticks and the settings of the user.
 """
 
+import logging
 import re
 import warnings
 from typing import Any, Dict, List
@@ -19,6 +20,8 @@ COMPONENT_COLORS = ['#1f77b4', '#2ca02c', '#d62728', '#000000']
 SCALAR_COLORS = ['#000000', '#d62728', '#1f77b4', '#2ca02c']
 RANGE_COLORS = ['#d62728', '#2ca02c', '#1f77b4', '#9467bd', '#ff7f0e']
 PSD_WIDTH, PSD_HEIGHT = 760, 640
+
+log = logging.getLogger(__name__)
 
 SEP = ' | '       # between the parts of a title while figures are built; drawn as a comma
 
@@ -363,7 +366,8 @@ def auto_legend(fig, width: int = 1000, max_points: int = 4000):
     fig.update_layout(meta=dict(auto_legend=width))       # placed again when the figure changes height
     try:
         return _auto_legend(fig, width, max_points)
-    except Exception:
+    except Exception:       # the figure matters more than the place of its legend
+        log.exception("Legend not placed")
         return fig
 
 

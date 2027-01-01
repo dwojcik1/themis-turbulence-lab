@@ -6,13 +6,20 @@ CDF files from themis.ssl.berkeley.edu into a local cache. It runs with notplot=
 other's variables.
 """
 
+import logging
 import os
+import pickle
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date
 
 import numpy as np
 import pandas as pd
+
+from errors import DataError
+
+log = logging.getLogger(__name__)
 
 # The cache folder must be set before PySPEDAS is imported (it reads the
 # variable once, at import). PySPEDAS is imported lazily inside load().
@@ -72,6 +79,21 @@ INSTRUMENTS = {
 }
 
 
+def craft(probe: str, full: bool = False, when=None) -> str:
+    """'b' -> 'THEMIS B', in full 'THEMIS B (ARTEMIS P1)'. The ARTEMIS name starts in 2010, when the two probes
+    left for the Moon; when is a time of the data."""
+    probe = str(probe or '').lower()
+    if probe not in PROBES:
+        return ''
+    artemis = full and 'ARTEMIS' in PROBES[probe] and (when is None or str(when) >= '2010')
+    return PROBES[probe] if artemis else f"THEMIS {probe.upper()}"
+
+
+def probe_choice(when):
+    """Names for a list of probes, with their place in the mission: 'THEMIS B (P1)' before 2010."""
+    return lambda p_: PROBES[p_] if str(when) >= '2010' else PROBES[p_].replace('ARTEMIS ', '')
+
+
 def rate_label(inst: str, rate: str) -> str:
     return INSTRUMENTS[inst].rates.get(rate, rate)
 
@@ -88,6 +110,19 @@ def spec_label(spec: dict) -> str:
 def expected_samples(spec: dict, seconds: float) -> float:
     inst = INSTRUMENTS[spec['inst']]
     return seconds * inst.nominal_hz.get(spec['rate'], 1.0)
+
+
+@contextmanager
+def _reading(what: str):
+    """Report a failure inside PySPEDAS or cdflib as a DataError, with the cause in the log. They have no error class
+    of their own: a damaged file raises a KeyError, a UnicodeDecodeError, a zlib.error, ..."""
+    try:
+        yield
+    except DataError:
+        raise
+    except Exception as e:
+        log.exception("Cannot read %s", what)
+        raise DataError(f"{what} could not be read ({type(e).__name__})") from e
 
 
 # Conversion
@@ -117,13 +152,13 @@ def _frame(entry: dict, columns, t0: pd.Timestamp, t1: pd.Timestamp) -> pd.DataF
 
 def _need(data: dict, name: str, what: str) -> dict:
     if name not in data:
-        raise ValueError(f"no {what} in the files for this day")
+        raise DataError(f"no {what} in the files for this day")
     return data[name]
 
 
 def _nonempty(df: pd.DataFrame, what: str) -> pd.DataFrame:
     if df.empty or not np.isfinite(df.to_numpy(dtype=np.float64)).any():
-        raise ValueError(f"no {what} in this interval")
+        raise DataError(f"no {what} in this interval")
     return df
 
 
@@ -185,13 +220,12 @@ def load(inst: str, rate: str, probe: str, trange, coord: str = 'gse', species: 
     Returns {name: DataFrame}; every frame carries attrs kind ('vector', 'scalar' or
     'spectrogram'), label, unit, coord, instrument, rate and probe.
     """
-    import logging
     from pyspedas.projects import themis
     logging.getLogger().setLevel(logging.WARNING)    # PySPEDAS logs every download at INFO
 
     spec = INSTRUMENTS[inst]
     if rate not in spec.rates:
-        raise ValueError(f"unknown {spec.short} data rate '{rate}'")
+        raise DataError(f"unknown {spec.short} data rate '{rate}'")
     if coord not in spec.coords:
         coord = 'gse'
     t0, t1 = pd.Timestamp(trange[0]), pd.Timestamp(trange[1])
@@ -203,13 +237,15 @@ def load(inst: str, rate: str, probe: str, trange, coord: str = 'gse', species: 
     if inst in ('fgm', 'scm'):
         name = f"th{p}_{rate}_{coord}"
         fn = themis.fgm if inst == 'fgm' else themis.scm
-        data = fn(level='l2', varnames=[name], **common) or {}
+        with _reading(f"the {spec.short} file"):
+            data = fn(level='l2', varnames=[name], **common) or {}
         df = _nonempty(_frame(_need(data, name, f"{spec.short} {rate}"), 'xyz', t0, t1), f"{spec.short} {rate} data")
         out[spec.short] = _vector(df, 'B')
         out[spec.short].attrs.update(kind='vector', label='B', unit='nT')
     elif inst == 'efi':
         name = f"th{p}_{rate}_dot0_{coord}"
-        data = themis.efi(level='l2', varnames=[name], **common) or {}
+        with _reading("the EFI file"):
+            data = themis.efi(level='l2', varnames=[name], **common) or {}
         df = _nonempty(_frame(_need(data, name, f"EFI {rate}"), 'xyz', t0, t1), f"EFI {rate} data")
         out['EFI'] = _vector(df, 'E')
         out['EFI'].attrs.update(kind='vector', label='E', unit='mV/m')
@@ -220,7 +256,8 @@ def load(inst: str, rate: str, probe: str, trange, coord: str = 'gse', species: 
             pre = f"th{p}_pe{s}{rate}"
             names += [f"{pre}_density", f"{pre}_velocity_{coord}", f"{pre}_avgtemp", f"{pre}_magt3",
                       f"{pre}_en_eflux"]
-        data = themis.esa(level='l2', varnames=names, **common) or {}
+        with _reading("the ESA file"):
+            data = themis.esa(level='l2', varnames=names, **common) or {}
         for s in sp_list:
             pre = f"th{p}_pe{s}{rate}"
             who = 'Ion' if s == 'i' else 'Electron'
@@ -244,7 +281,8 @@ def load(inst: str, rate: str, probe: str, trange, coord: str = 'gse', species: 
     elif inst == 'state':
         name = f"th{p}_pos_{coord}"
         pad = [str(t0 - pd.Timedelta(minutes=2)), str(t1 + pd.Timedelta(minutes=2))]
-        data = themis.state(varnames=[name], probe=p, notplot=True, trange=pad) or {}
+        with _reading("the STATE file"):
+            data = themis.state(varnames=[name], probe=p, notplot=True, trange=pad) or {}
         df = _frame(_need(data, name, "STATE position"), 'xyz', t0 - pd.Timedelta(minutes=2),
                     t1 + pd.Timedelta(minutes=2))
         df = _nonempty(df, "STATE position") / R_E_KM
@@ -253,7 +291,7 @@ def load(inst: str, rate: str, probe: str, trange, coord: str = 'gse', species: 
         df.attrs.update(kind='vector', label='R', unit='R_E')
         out['Position'] = df
     else:
-        raise ValueError(f"unknown instrument '{inst}'")
+        raise DataError(f"unknown instrument '{inst}'")
 
     for df in out.values():
         if df.attrs.get('kind') == 'vector':
@@ -306,7 +344,6 @@ def day_coverage(inst: str, probe: str, day: str) -> dict:
 
     Reads the same daily file the loader reads, so checking a day also fills the cache.
     """
-    import logging
     from pyspedas.projects import themis
     logging.getLogger().setLevel(logging.WARNING)
     if inst not in _COVERAGE_VARS:
@@ -316,7 +353,8 @@ def day_coverage(inst: str, probe: str, day: str) -> dict:
     tr = [str(d0), str(d0 + pd.Timedelta(days=1))]
     names = {r: _COVERAGE_VARS[inst](p, r) for r in INSTRUMENTS[inst].rates}
     fn = {'fgm': themis.fgm, 'scm': themis.scm, 'efi': themis.efi, 'esa': themis.esa}[inst]
-    data = fn(level='l2', probe=p, trange=tr, varnames=list(names.values()), notplot=True) or {}
+    with _reading(f"the {INSTRUMENTS[inst].short} file"):
+        data = fn(level='l2', probe=p, trange=tr, varnames=list(names.values()), notplot=True) or {}
     out = {}
     for r, name in names.items():
         if name not in data:
@@ -363,19 +401,20 @@ def _omni_day(day: pd.Timestamp):
         tmp.write(resp.content)
         path = tmp.name
     try:
-        cdf = cdflib.CDF(path)
-        zvars = set(cdf.cdf_info().zVariables)
-        times = cdflib.cdfepoch.to_datetime(cdf.varget('Epoch'))
-        cols = {}
-        for var, name in OMNI_VARS.items():
-            if var not in zvars:
-                continue
-            v = np.asarray(cdf.varget(var), dtype=np.float64)
-            fill = cdf.varattsget(var).get('FILLVAL')
-            if fill is not None:
-                v[np.isclose(v, float(np.asarray(fill).ravel()[0]))] = np.nan
-            v[np.abs(v) >= 9.99e4] = np.nan           # fill values are runs of 9s
-            cols[name] = v
+        with _reading(f"OMNI of {day:%Y-%m-%d}"):
+            cdf = cdflib.CDF(path)
+            zvars = set(cdf.cdf_info().zVariables)
+            times = cdflib.cdfepoch.to_datetime(cdf.varget('Epoch'))
+            cols = {}
+            for var, name in OMNI_VARS.items():
+                if var not in zvars:
+                    continue
+                v = np.asarray(cdf.varget(var), dtype=np.float64)
+                fill = cdf.varattsget(var).get('FILLVAL')
+                if fill is not None:
+                    v[np.isclose(v, float(np.asarray(fill).ravel()[0]))] = np.nan
+                v[np.abs(v) >= 9.99e4] = np.nan           # fill values are runs of 9s
+                cols[name] = v
     finally:
         os.unlink(path)
     df = pd.DataFrame(cols, index=pd.DatetimeIndex(times, name='time'))
@@ -386,6 +425,17 @@ def _omni_day(day: pd.Timestamp):
         if name in df:
             df.loc[df[name] >= bad, name] = np.nan
     return df
+
+
+def _unpickled(path: str):
+    """The content of a cache file, or None when it is damaged. It is deleted then, and the data are loaded again."""
+    try:
+        with open(path, 'rb') as f:
+            return pickle.load(f)
+    except Exception:      # a damaged pickle can raise any error, see the documentation of pickle
+        log.warning("Damaged cache file deleted: %s", path, exc_info=True)
+        os.unlink(path)
+        return None
 
 
 def load_omni(start, end) -> pd.DataFrame:
@@ -400,8 +450,10 @@ def load_omni(start, end) -> pd.DataFrame:
         path = os.path.join(OMNI_DIR, f"omni_1min_{day:%Y%m%d}.pkl")
         recent = (pd.Timestamp.utcnow().tz_localize(None) - day).days < 60
         if os.path.exists(path) and (not recent or time.time() - os.path.getmtime(path) < 12 * 3600):
-            df = pd.read_pickle(path)
+            df = _unpickled(path)
         else:
+            df = None
+        if df is None:
             df = _omni_day(day)
             if df is not None:
                 df.to_pickle(path)
@@ -444,25 +496,28 @@ def read_cdf(raw: bytes) -> dict:
         tmp.write(raw)
         path = tmp.name
     try:
-        cdf = cdflib.CDF(path)
-        info = cdf.cdf_info()
-        names = list(info.zVariables) + list(info.rVariables)
-        groups = {}
-        for v in names:
-            d = cdf.varattsget(v).get('DEPEND_0')
-            if isinstance(d, str) and d in names and d != v:
-                groups.setdefault(d, []).append(v)
+        with _reading("the uploaded file"):
+            cdf = cdflib.CDF(path)
+            info = cdf.cdf_info()
+            names = list(info.zVariables) + list(info.rVariables)
+            groups = {}
+            for v in names:
+                d = cdf.varattsget(v).get('DEPEND_0')
+                if isinstance(d, str) and d in names and d != v:
+                    groups.setdefault(d, []).append(v)
         if not groups:
-            raise ValueError("no variable in the file names a time axis (DEPEND_0)")
+            raise DataError("no variable in the file names a time axis (DEPEND_0)")
         out = {}
         for tvar, members in groups.items():
-            times = _cdf_times(cdf, tvar, names)
+            with _reading(f"the time axis {tvar}"):
+                times = _cdf_times(cdf, tvar, names)
             if times is None or len(times) < 3:
                 continue
             for v in members:
                 try:
-                    arr = np.asarray(cdf.varget(v))
-                except Exception:
+                    with _reading(f"{v} of the uploaded file"):
+                        arr = np.asarray(cdf.varget(v))
+                except DataError:       # a variable without records or a damaged one: the others can still be used
                     continue
                 if arr.dtype.kind not in 'fiu' or arr.ndim not in (1, 2) or len(arr) != len(times):
                     continue
@@ -493,7 +548,7 @@ def read_cdf(raw: bytes) -> dict:
                     df.attrs.update(instrument='CDF', rate='', probe='', level='', coord=coord if arr.ndim == 2 else '')
                     out[v] = df
         if not out:
-            raise ValueError("no time series with one value or a 3- or 4-component vector per time")
+            raise DataError("no time series with one value or a 3- or 4-component vector per time")
         return out
     finally:
         os.unlink(path)

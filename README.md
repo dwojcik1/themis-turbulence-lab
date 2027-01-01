@@ -39,7 +39,7 @@ uv run streamlit run streamlit_app.py
 
 The first load of a session takes about 10 s longer, because PySPEDAS has to start. Downloaded files are kept in `.cache/spedas`; set `SPEDAS_DATA_DIR` to use another folder.
 
-The pages are in `streamlit_app.py`, the analysis in `physics.py`, the figures in `plots.py` and `figure_settings.py`, and the data access, with the list of instruments, in `themis_data.py`.
+The app starts in `streamlit_app.py`. `views/` has one file per page, `ui/` the controls and forms the pages share, and `session/` the loaded data and the plasma parameters. The analysis is in `physics.py`, the figures in `plots.py` and `figure_settings.py`, and the data access, with the list of instruments, in `themis_data.py`.
 
 ## Citation
 

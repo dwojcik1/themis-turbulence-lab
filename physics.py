@@ -10,6 +10,8 @@ from typing import Dict, Optional, Tuple
 
 import numpy as np
 
+from errors import DataError
+
 
 @dataclass
 class PSDResult:
@@ -30,11 +32,11 @@ def compute_psd_welch(data: np.ndarray, times: np.ndarray) -> PSDResult:
     ok = np.isfinite(data) & ~np.isnat(times)
     data, times = data[ok], times[ok]
     if len(data) < 16:
-        raise ValueError("fewer than 16 valid samples")
+        raise DataError("fewer than 16 valid samples")
     step = np.diff(times).astype('timedelta64[ns]').astype(float) / 1e9
     dt = np.median(step[step > 0]) if (step > 0).any() else 0
     if not dt:
-        raise ValueError("the times do not increase")
+        raise DataError("the times do not increase")
     blocks = np.split(data, np.nonzero(step > 1.5 * dt)[0] + 1)
     nperseg = max(min(max(map(len, blocks)) // 4, 16384), 64)
     overlap = nperseg // 2
@@ -45,7 +47,7 @@ def compute_psd_welch(data: np.ndarray, times: np.ndarray) -> PSDResult:
             spectra.append(p)
             windows.append((len(block) - overlap) // (nperseg - overlap))
     if not spectra:
-        raise ValueError(f"no stretch without gaps is {nperseg} samples long")
+        raise DataError(f"no stretch without gaps is {nperseg} samples long")
     return PSDResult(f, np.average(spectra, axis=0, weights=windows), 1 / dt, nperseg, int(sum(windows)))
 
 
@@ -59,7 +61,7 @@ def find_target_alpha_range(f: np.ndarray, p: np.ndarray, target_alpha: float = 
     x, y = log_bin_spectrum(f, p)
     m = max(4, int(round(min_decades * 20)) + 1)      # points in the shortest range
     if len(x) < m:
-        raise ValueError("the spectrum is too short for a fit")
+        raise DataError("the spectrum is too short for a fit")
 
     def slope(i, j):
         dx = x[i:j] - x[i:j].mean()
@@ -76,7 +78,7 @@ def find_target_alpha_range(f: np.ndarray, p: np.ndarray, target_alpha: float = 
                 best = (x[i], x[j - 1], a)
     if best is None:
         k = int(np.argmin(np.abs(local - target_alpha)))
-        raise ValueError(f"no part of this spectrum at least {min_decades:g} decades wide has α = {target_alpha:.2f} "
+        raise DataError(f"no part of this spectrum at least {min_decades:g} decades wide has α = {target_alpha:.2f} "
                          f"± {tolerance:g}; the closest slope is {local[k]:.2f}, near {10 ** x[k + m // 2]:.3g} Hz")
     return float(10 ** best[0]), float(10 ** best[1]), best[2]
 
@@ -247,7 +249,7 @@ def extended_statistics(x: np.ndarray, dt: float) -> Dict[str, float]:
     finite = x[np.isfinite(x)]
     n = len(finite)
     if n < 4:
-        raise ValueError(f"Insufficient data points: {n}")
+        raise DataError(f"Insufficient data points: {n}")
     mean = float(np.mean(finite))
     std = float(np.std(finite, ddof=1))
     p = np.percentile(finite, [1, 5, 25, 50, 75, 95, 99])
@@ -729,7 +731,7 @@ def fit_range(f: np.ndarray, p: np.ndarray, lo: float, hi: float):
     x, y = log_bin_spectrum(f, p)
     m = (x >= np.log10(lo) - 1e-9) & (x <= np.log10(hi) + 1e-9)
     if m.sum() < 3:
-        raise ValueError("fewer than 3 points in range")
+        raise DataError("fewer than 3 points in range")
     r = stats.linregress(x[m], y[m])
     return float(r.slope), float(r.stderr), float(10 ** r.intercept)
 
